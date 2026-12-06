@@ -217,6 +217,7 @@ class SQLiteOpShopRepositoryMixin:
                     schedule.default_driver_id,
                     schedule.default_driver_alias,
                     schedule.default_driver_name_snapshot AS default_driver_name,
+                    schedule.regular_route_sequence,
                     COALESCE(schedule.pickup_category, 'NORMAL') AS pickup_category,
                     schedule.route_group_id,
                     route_group.route_group_name
@@ -255,6 +256,7 @@ class SQLiteOpShopRepositoryMixin:
                     schedule.default_driver_id,
                     schedule.default_driver_alias,
                     schedule.default_driver_name_snapshot AS default_driver_name,
+                    schedule.regular_route_sequence,
                     COALESCE(schedule.pickup_category, 'NORMAL') AS pickup_category,
                     schedule.route_group_id,
                     route_group.route_group_name
@@ -293,6 +295,7 @@ class SQLiteOpShopRepositoryMixin:
                     schedule.default_driver_id,
                     schedule.default_driver_alias,
                     schedule.default_driver_name_snapshot AS default_driver_name,
+                    schedule.regular_route_sequence,
                     COALESCE(schedule.pickup_category, 'NORMAL') AS pickup_category,
                     schedule.route_group_id,
                     route_group.route_group_name
@@ -397,9 +400,10 @@ class SQLiteOpShopRepositoryMixin:
                     default_driver_id,
                     default_driver_alias,
                     default_driver_name_snapshot,
+                    regular_route_sequence,
                     created_at,
                     updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(schedule_id)
                 DO UPDATE SET
                     opshop_id = excluded.opshop_id,
@@ -419,6 +423,7 @@ class SQLiteOpShopRepositoryMixin:
                     default_driver_id = excluded.default_driver_id,
                     default_driver_alias = excluded.default_driver_alias,
                     default_driver_name_snapshot = excluded.default_driver_name_snapshot,
+                    regular_route_sequence = excluded.regular_route_sequence,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -440,6 +445,7 @@ class SQLiteOpShopRepositoryMixin:
                     schedule.default_driver_id,
                     schedule.default_driver_alias,
                     schedule.default_driver_name_snapshot,
+                    schedule.regular_route_sequence,
                     schedule.created_at,
                     schedule.updated_at,
                 ),
@@ -487,6 +493,7 @@ class SQLiteOpShopRepositoryMixin:
                     task.notes AS task_notes,
                     task.driver_id,
                     task.trip_no,
+                    task.trip_sequence,
                     location.name AS opshop_name,
                     location.suburb,
                     location.street_address,
@@ -508,6 +515,7 @@ class SQLiteOpShopRepositoryMixin:
                     schedule.default_driver_id,
                     schedule.default_driver_alias,
                     schedule.default_driver_name_snapshot AS default_driver_name,
+                    schedule.regular_route_sequence,
                     assigned_driver.name AS assigned_driver_name
                 FROM opshop_pickup_tasks task
                 LEFT JOIN opshop_locations location
@@ -544,6 +552,7 @@ class SQLiteOpShopRepositoryMixin:
                     task.notes AS task_notes,
                     task.driver_id,
                     task.trip_no,
+                    task.trip_sequence,
                     location.name AS opshop_name,
                     location.suburb,
                     location.street_address,
@@ -565,6 +574,7 @@ class SQLiteOpShopRepositoryMixin:
                     schedule.default_driver_id,
                     schedule.default_driver_alias,
                     schedule.default_driver_name_snapshot AS default_driver_name,
+                    schedule.regular_route_sequence,
                     COALESCE(schedule.pickup_category, 'NORMAL') AS pickup_category,
                     schedule.route_group_id,
                     route_group.route_group_name,
@@ -594,7 +604,7 @@ class SQLiteOpShopRepositoryMixin:
             ).fetchall()
         return [self._row_to_opshop_pickup_board_item(row) for row in rows]
 
-    def list_oncall_opshop_pickup_board_items(self, dispatch_date):
+    def list_oncall_opshop_pickup_board_items(self, start_date):
         with connect(self.db_path) as connection:
             rows = connection.execute(
                 """
@@ -610,6 +620,7 @@ class SQLiteOpShopRepositoryMixin:
                     task.notes AS task_notes,
                     task.driver_id,
                     task.trip_no,
+                    task.trip_sequence,
                     location.name AS opshop_name,
                     location.suburb,
                     location.street_address,
@@ -631,6 +642,7 @@ class SQLiteOpShopRepositoryMixin:
                     schedule.default_driver_id,
                     schedule.default_driver_alias,
                     schedule.default_driver_name_snapshot AS default_driver_name,
+                    schedule.regular_route_sequence,
                     COALESCE(schedule.pickup_category, 'NORMAL') AS pickup_category,
                     schedule.route_group_id,
                     route_group.route_group_name,
@@ -657,7 +669,7 @@ class SQLiteOpShopRepositoryMixin:
                     COALESCE(location.name, ''),
                     task.pickup_task_id
                 """,
-                (dispatch_date,),
+                (start_date,),
             ).fetchall()
         return [self._row_to_opshop_pickup_board_item(row) for row in rows]
 
@@ -679,6 +691,7 @@ class SQLiteOpShopRepositoryMixin:
                     task.notes AS task_notes,
                     task.driver_id,
                     task.trip_no,
+                    task.trip_sequence,
                     location.name AS opshop_name,
                     location.suburb,
                     location.street_address,
@@ -700,6 +713,7 @@ class SQLiteOpShopRepositoryMixin:
                     schedule.default_driver_id,
                     schedule.default_driver_alias,
                     schedule.default_driver_name_snapshot AS default_driver_name,
+                    schedule.regular_route_sequence,
                     COALESCE(schedule.pickup_category, 'NORMAL') AS pickup_category,
                     schedule.route_group_id,
                     route_group.route_group_name,
@@ -774,9 +788,10 @@ class SQLiteOpShopRepositoryMixin:
                     driver_id,
                     trip_no,
                     notes,
+                    trip_sequence,
                     created_at,
                     updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     task.pickup_task_id,
@@ -790,6 +805,7 @@ class SQLiteOpShopRepositoryMixin:
                     task.driver_id,
                     task.trip_no,
                     task.notes,
+                    task.trip_sequence,
                     task.created_at,
                     task.updated_at,
                 ),
@@ -813,9 +829,10 @@ class SQLiteOpShopRepositoryMixin:
                     driver_id,
                     trip_no,
                     notes,
+                    trip_sequence,
                     created_at,
                     updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(pickup_task_id)
                 DO UPDATE SET
                     schedule_id = excluded.schedule_id,
@@ -828,6 +845,7 @@ class SQLiteOpShopRepositoryMixin:
                     driver_id = excluded.driver_id,
                     trip_no = excluded.trip_no,
                     notes = excluded.notes,
+                    trip_sequence = excluded.trip_sequence,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -842,6 +860,7 @@ class SQLiteOpShopRepositoryMixin:
                     task.driver_id,
                     task.trip_no,
                     task.notes,
+                    task.trip_sequence,
                     task.created_at,
                     task.updated_at,
                 ),
@@ -860,13 +879,28 @@ class SQLiteOpShopRepositoryMixin:
             connection.execute(
                 """
                 UPDATE opshop_pickup_tasks
-                SET status = ?,
+                SET trip_sequence = CASE
+                        WHEN ? = 'ASSIGNED'
+                            AND status = 'ASSIGNED'
+                            AND driver_id = ?
+                        THEN trip_sequence
+                        ELSE NULL
+                    END,
+                    status = ?,
                     driver_id = ?,
                     trip_no = ?,
                     updated_at = ?
                 WHERE pickup_task_id = ?
                 """,
-                (status, driver_id, trip_no, self._timestamp(), pickup_task_id),
+                (
+                    status,
+                    driver_id,
+                    status,
+                    driver_id,
+                    trip_no,
+                    self._timestamp(),
+                    pickup_task_id,
+                ),
             )
             connection.commit()
         return self.get_opshop_pickup_task(pickup_task_id)

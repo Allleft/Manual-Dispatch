@@ -6,17 +6,19 @@ on:
       - main
       - feature/opshop-pickup
       - feature/separate-delivery-and-opshop-workspaces
+      - feature/attache-direct-invoice-lookup
   pull_request:
     branches:
       - main
       - feature/opshop-pickup
       - feature/separate-delivery-and-opshop-workspaces
+      - feature/attache-direct-invoice-lookup
   workflow_dispatch:
 
 jobs:
   test:
     name: Python tests and frontend syntax checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
 
     env:
@@ -40,6 +42,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
+
+      - name: Install Playwright Chromium
+        run: python -m playwright install --with-deps chromium
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -88,6 +93,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
+
+      - name: Install Playwright Chromium
+        shell: pwsh
+        run: python -m playwright install chromium
 
       - name: Set up Node.js
         uses: actions/setup-node@v4

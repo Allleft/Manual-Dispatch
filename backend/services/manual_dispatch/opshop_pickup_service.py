@@ -26,6 +26,7 @@ from backend.services.manual_dispatch.opshop_regular_frequency import (
     parse_regular_pickup_frequency,
 )
 from backend.services.manual_dispatch.transaction import immediate_transactional
+from backend.services.manual_dispatch.validation import ManualDispatchValidator
 
 
 OPSHOP_FORTNIGHT_ANCHOR_DATE = date(2026, 5, 18)
@@ -75,6 +76,7 @@ class FrequencyClassification:
 class OpShopPickupService:
     def __init__(self, repository):
         self.repository = repository
+        self.validator = ManualDispatchValidator(repository)
 
     def ensure_opshop_pickup_tasks_for_window(self, request):
         return self._ensure_opshop_pickup_tasks_for_window(
@@ -358,9 +360,15 @@ class OpShopPickupService:
             raise ValueError("OP SHOP pickup task does not exist")
         if task.status in {"CANCELLED", "COMPLETED"}:
             raise ValueError("Cancelled or completed OP SHOP pickup tasks cannot be edited")
+        dispatch_date = _assignment_dispatch_date_for_request(request, task)
+        ensure_opshop_pickup_not_reserved(
+            self.repository,
+            dispatch_date,
+            task.pickup_task_id,
+        )
         self._ensure_opshop_task_not_saved_locked(
             task,
-            _assignment_dispatch_date_for_request(request, task),
+            dispatch_date,
         )
 
         fields = request.model_fields_set
@@ -400,6 +408,11 @@ class OpShopPickupService:
             task,
             pickup_date=next_pickup_date,
             dispatch_date=next_pickup_date,
+            trip_sequence=(
+                task.trip_sequence
+                if next_pickup_date == task.pickup_date
+                else None
+            ),
             notes=(
                 (_clean_text(request.notes) or None)
                 if "notes" in fields
@@ -426,6 +439,11 @@ class OpShopPickupService:
             raise ValueError("OP SHOP pickup task does not exist")
         if task.status not in {"ACTIVE", "ASSIGNED"}:
             raise ValueError("Only active or assigned OP SHOP pickup tasks can be deleted")
+        ensure_opshop_pickup_not_reserved(
+            self.repository,
+            task.dispatch_date or task.pickup_date,
+            task.pickup_task_id,
+        )
         self._ensure_opshop_task_not_saved_locked(task)
 
         self.repository.remove_assignments_for_task("OPSHOP_PICKUP", task.pickup_task_id)
@@ -435,6 +453,7 @@ class OpShopPickupService:
             status="CANCELLED",
             driver_id=None,
             trip_no=None,
+            trip_sequence=None,
             updated_at=_timestamp(),
         )
         return self.repository.upsert_opshop_pickup_task(cancelled)
@@ -478,6 +497,7 @@ class OpShopPickupService:
                 continue
             if driver_id not in driver_ids:
                 continue
+            self.validator.validate_driver_assignment(driver_id, task.driver_id)
             if is_driver_delivery_date_finalized(
                 self.repository,
                 request.dispatch_date,
@@ -538,6 +558,7 @@ class OpShopPickupService:
                 continue
             if driver_id not in driver_ids:
                 continue
+            self.validator.validate_driver_assignment(driver_id, task.driver_id)
             if is_driver_delivery_date_finalized(
                 self.repository,
                 request.dispatch_date,
@@ -598,6 +619,7 @@ class OpShopPickupService:
                 continue
             if driver_id not in driver_ids:
                 continue
+            self.validator.validate_driver_assignment(driver_id, task.driver_id)
             if is_driver_delivery_date_finalized(
                 self.repository,
                 request.dispatch_date,
@@ -689,6 +711,10 @@ class OpShopPickupService:
                 raise ValueError(
                     "Completed Countryside OP SHOP pickup tasks cannot be reassigned"
                 )
+            self.validator.validate_driver_assignment(
+                driver_id,
+                existing.driver_id if existing else None,
+            )
             if existing and existing.status == "ASSIGNED" and existing.driver_id:
                 if is_driver_delivery_date_finalized(
                     self.repository,
@@ -791,6 +817,7 @@ class OpShopPickupService:
                     status="ACTIVE",
                     driver_id=None,
                     trip_no=None,
+                    trip_sequence=None,
                     dispatch_date=pickup_date,
                     notes=notes,
                     generated_from="ON_CALL",
@@ -842,6 +869,7 @@ class OpShopPickupService:
             getattr(request, "dispatch_date", None) or pickup_date,
             "dispatch_date",
         ).isoformat()
+        self.validator.validate_driver_assignment(driver_id)
         if is_driver_delivery_date_finalized(
             self.repository,
             dispatch_date,
@@ -1080,13 +1108,8 @@ def _validate_multi_weekly_group(schedules, distinct_weekdays, rules, warnings):
 
 
 def _matches_regular_frequency(target_date, rule):
-    if rule.frequency_type in {"WEEKLY", "TWICE_WEEKLY"}:
+    if rule.frequency_type in {"WEEKLY", "TWICE_WEEKLY", "FORTNIGHTLY"}:
         return True
-    if rule.frequency_type == "FORTNIGHTLY":
-        weeks_from_anchor = (
-            target_date - OPSHOP_FORTNIGHT_ANCHOR_DATE
-        ).days // 7
-        return weeks_from_anchor % 2 == 0
     if rule.frequency_type == "MONTHLY":
         return (
             rule.monthly_ordinal is not None

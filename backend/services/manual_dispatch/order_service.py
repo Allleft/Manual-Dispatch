@@ -1,19 +1,26 @@
 from backend.schemas import Order
 from backend.services.manual_dispatch.normalization import (
+    clean_optional_iso_date,
     clean_optional_text,
     clean_required_iso_date,
     clean_required_text,
     normalize_product_detail_lines,
     quantity_or_default,
 )
+from backend.services.manual_dispatch.delivery_suburb_region_service import (
+    DeliveryOrderAreaResolver,
+    canonical_delivery_location,
+)
+from backend.services.manual_dispatch.transaction import immediate_transactional
 
 
 class OrderService:
-    def __init__(self, repository, id_generator):
+    def __init__(self, repository, id_generator, area_resolver=None):
         self.repository = repository
         self.id_generator = id_generator
+        self.area_resolver = area_resolver or DeliveryOrderAreaResolver(repository)
 
-    def create_order(self, request):
+    def create_order(self, request, *, order_id=None):
         suburb = clean_required_text(request.suburb, "suburb")
         delivery_date = clean_required_iso_date(
             request.delivery_date,
@@ -34,7 +41,7 @@ class OrderService:
         product_lines = normalize_product_detail_lines(request.product_lines)
 
         order = Order(
-            order_id=self.id_generator.generate_order_id(delivery_date),
+            order_id=order_id or self.id_generator.generate_order_id(delivery_date),
             invoice_number=clean_optional_text(request.invoice_number),
             order_no=clean_optional_text(request.order_no),
             company_name=clean_optional_text(request.company_name) or "",
@@ -54,9 +61,11 @@ class OrderService:
             note=clean_optional_text(request.note),
             status="ACTIVE",
             product_lines=product_lines,
+            invoice_date=clean_optional_iso_date(request.invoice_date, "invoice_date"),
         )
-        return self.repository.create_order(order)
+        return self.area_resolver.resolve_order(self.repository.create_order(order))
 
+    @immediate_transactional
     def update_order(self, order_id, request):
         existing = self.repository.get_order(order_id)
         if not existing:
@@ -129,8 +138,20 @@ class OrderService:
             note=_optional_patch_text(request, fields, "note", existing.note),
             status=existing.status,
             product_lines=product_lines,
+            invoice_date=(
+                clean_optional_iso_date(request.invoice_date, "invoice_date")
+                if "invoice_date" in fields
+                else existing.invoice_date
+            ),
         )
-        return self.repository.update_order(order)
+        location_changed = canonical_delivery_location(
+            existing.suburb,
+            existing.postcode,
+        ) != canonical_delivery_location(order.suburb, order.postcode)
+        updated = self.repository.update_order(order)
+        if location_changed:
+            self.repository.clear_delivery_order_area_override(order_id)
+        return self.area_resolver.resolve_order(updated)
 
     def cancel_order(self, order_id):
         existing = self.repository.get_order(order_id)
@@ -140,10 +161,46 @@ class OrderService:
         if existing.status == "CANCELLED":
             return existing
 
+        if existing.status != "ACTIVE":
+            raise ValueError("Only ACTIVE orders can be cancelled")
+
         if self.repository.has_assignment_for_task("ORDER", order_id):
             raise ValueError("Order must be unassigned before cancellation")
 
         return self.repository.cancel_order(order_id)
+
+    def get_cancellation_eligibility(self, order_id):
+        order = self.repository.get_order(order_id)
+        if not order:
+            raise ValueError(f"Order does not exist: {order_id}")
+        history = [
+            row for row in self.repository.list_delivery_run_sheet_history_for_order(order_id)
+            if row.status in {"GENERATED", "SAVED"}
+        ]
+        closed = [row for row in history if row.execution_status == "CLOSED"]
+        returned = bool(closed) and all(
+            row.status == "SAVED"
+            and row.outcome == "RETURN_TO_POOL"
+            and row.order_id_snapshot == order_id
+            and row.closed_at and row.recorded_at and row.next_delivery_date
+            for row in closed
+        )
+        reason = ""
+        if order.status != "ACTIVE":
+            reason = f"Order is {order.status}. Only ACTIVE orders can be cancelled."
+        elif self.repository.get_delivery_run_sheet_reserving_order(order_id):
+            reason = "This Delivery Order is reserved by a Generated or Saved/Open Delivery Run Sheet."
+        elif self.repository.has_assignment_for_task("ORDER", order_id):
+            reason = "Order must be unassigned before cancellation."
+        elif closed and not returned:
+            reason = "The closed Run Sheet does not have a verified RETURN_TO_POOL outcome for this Order."
+        return {
+            "order_id": order_id,
+            "can_cancel": not reason,
+            "reason": reason,
+            "has_run_sheet_history": bool(history),
+            "returned_to_pool": returned,
+        }
 
 
 def _optional_patch_text(request, fields, field_name, existing_value):

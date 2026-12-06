@@ -54,6 +54,12 @@ class SQLiteManualDispatchRepositoryTest(unittest.TestCase):
         self.assertIn("manual_dispatch_assignments", tables)
         self.assertIn("manual_driver_vehicle_assignments", tables)
         self.assertIn("order_product_lines", tables)
+        with sqlite3.connect(self.db_path) as connection:
+            order_columns = {
+                row[1]
+                for row in connection.execute("PRAGMA table_info(manual_orders)").fetchall()
+            }
+        self.assertIn("invoice_date", order_columns)
 
     def test_fresh_product_line_schema_allows_extended_unrestricted_units(self):
         with sqlite3.connect(self.db_path) as connection:
@@ -399,6 +405,7 @@ class SQLiteManualDispatchRepositoryTest(unittest.TestCase):
         legacy_driver = next(driver for driver in board.drivers if driver.driver_id == "DOLD")
 
         self.assertIsNone(legacy_order.invoice_number)
+        self.assertIsNone(legacy_order.invoice_date)
         self.assertEqual("002848", legacy_order.order_no)
         self.assertIsNone(legacy_order.phone)
         self.assertFalse(legacy_driver.pallet_only)
@@ -448,8 +455,15 @@ class SQLiteManualDispatchRepositoryTest(unittest.TestCase):
                     "PRAGMA table_info(opshop_pickup_schedules)"
                 ).fetchall()
             }
+            opshop_task_columns = {
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info(opshop_pickup_tasks)"
+                ).fetchall()
+            }
 
         self.assertIn("invoice_number", order_columns)
+        self.assertIn("invoice_date", order_columns)
         self.assertIn("order_no", order_columns)
         self.assertIn("phone", order_columns)
         self.assertIn("pallet_only", driver_columns)
@@ -465,9 +479,155 @@ class SQLiteManualDispatchRepositoryTest(unittest.TestCase):
         self.assertIn("opshop_countryside_route_groups", final_summary_opshop_tables)
         self.assertIn("pickup_category", opshop_schedule_columns)
         self.assertIn("route_group_id", opshop_schedule_columns)
+        self.assertIn("regular_route_sequence", opshop_schedule_columns)
+        self.assertIn("trip_sequence", opshop_task_columns)
         self.assertIn("pickup_category_snapshot", final_summary_opshop_columns)
         self.assertIn("route_group_id_snapshot", final_summary_opshop_columns)
         self.assertIn("route_group_name_snapshot", final_summary_opshop_columns)
+        with sqlite3.connect(legacy_path) as connection:
+            legacy_row = connection.execute(
+                """
+                SELECT company_name, delivery_date, suburb, invoice_date
+                FROM manual_orders
+                WHERE order_id = 'ORD-OLD'
+                """
+            ).fetchone()
+            foreign_key_errors = connection.execute("PRAGMA foreign_key_check").fetchall()
+        self.assertEqual(
+            ("Legacy Customer", "2026-05-05", "Moorabbin", None),
+            legacy_row,
+        )
+        self.assertEqual([], foreign_key_errors)
+
+    def test_existing_opshop_schedule_receives_route_sequence_column_additively(self):
+        legacy_path = self.temp_dir / "legacy_opshop_schedule.sqlite3"
+        with sqlite3.connect(legacy_path) as connection:
+            connection.executescript(
+                """
+                CREATE TABLE opshop_pickup_schedules (
+                    schedule_id TEXT PRIMARY KEY,
+                    opshop_id TEXT NOT NULL,
+                    run_day TEXT,
+                    run_type TEXT NOT NULL,
+                    pickup_category TEXT NOT NULL DEFAULT 'NORMAL',
+                    route_group_id TEXT,
+                    pickup_frequency TEXT,
+                    time_window TEXT,
+                    call_before_arrival INTEGER NOT NULL DEFAULT 0,
+                    call_timing TEXT,
+                    status TEXT NOT NULL DEFAULT 'Active',
+                    active_flag INTEGER NOT NULL DEFAULT 1,
+                    fortnight_group TEXT,
+                    review_required INTEGER NOT NULL DEFAULT 0,
+                    review_reason TEXT,
+                    default_driver_id TEXT,
+                    default_driver_alias TEXT,
+                    default_driver_name_snapshot TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO opshop_pickup_schedules (
+                    schedule_id, opshop_id, run_day, run_type, pickup_category,
+                    pickup_frequency, status, active_flag, created_at, updated_at
+                ) VALUES (
+                    'LEGACY-SCHEDULE', 'LEGACY-OPSHOP', 'MONDAY', 'REGULAR',
+                    'NORMAL', 'Weekly', 'Active', 1,
+                    '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00'
+                );
+                """
+            )
+            before = connection.execute(
+                "SELECT * FROM opshop_pickup_schedules"
+            ).fetchone()
+
+        SQLiteManualDispatchRepository(legacy_path)
+
+        with sqlite3.connect(legacy_path) as connection:
+            columns = [
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info(opshop_pickup_schedules)"
+                )
+            ]
+            business_values = connection.execute(
+                """
+                SELECT schedule_id, opshop_id, run_day, run_type, pickup_category,
+                       route_group_id, pickup_frequency, time_window,
+                       call_before_arrival, call_timing, status, active_flag,
+                       fortnight_group, review_required, review_reason,
+                       default_driver_id, default_driver_alias,
+                       default_driver_name_snapshot, created_at, updated_at
+                FROM opshop_pickup_schedules
+                """
+            ).fetchone()
+            sequence = connection.execute(
+                "SELECT regular_route_sequence FROM opshop_pickup_schedules"
+            ).fetchone()[0]
+        self.assertIn("regular_route_sequence", columns)
+        self.assertEqual(before, business_values)
+        self.assertIsNone(sequence)
+
+    def test_existing_opshop_task_receives_trip_sequence_column_additively(self):
+        legacy_path = self.temp_dir / "legacy_opshop_task.sqlite3"
+        with sqlite3.connect(legacy_path) as connection:
+            connection.executescript(
+                """
+                CREATE TABLE opshop_pickup_tasks (
+                    pickup_task_id TEXT PRIMARY KEY,
+                    schedule_id TEXT,
+                    opshop_id TEXT NOT NULL,
+                    pickup_date TEXT NOT NULL,
+                    task_type TEXT NOT NULL DEFAULT 'OPSHOP_PICKUP',
+                    generated_from TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'ACTIVE',
+                    dispatch_date TEXT,
+                    driver_id TEXT,
+                    trip_no TEXT,
+                    notes TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO opshop_pickup_tasks (
+                    pickup_task_id, schedule_id, opshop_id, pickup_date,
+                    task_type, generated_from, status, dispatch_date,
+                    driver_id, trip_no, notes, created_at, updated_at
+                ) VALUES (
+                    'LEGACY-TASK', 'LEGACY-SCHEDULE', 'LEGACY-OPSHOP',
+                    '2026-09-07', 'OPSHOP_PICKUP', 'ON_CALL', 'ASSIGNED',
+                    '2026-09-07', 'D001', 'trip1', 'Preserve me',
+                    '2026-01-01T00:00:00+00:00',
+                    '2026-01-01T00:00:00+00:00'
+                );
+                """
+            )
+            before = connection.execute(
+                "SELECT * FROM opshop_pickup_tasks"
+            ).fetchone()
+
+        SQLiteManualDispatchRepository(legacy_path)
+        SQLiteManualDispatchRepository(legacy_path)
+
+        with sqlite3.connect(legacy_path) as connection:
+            columns = [
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info(opshop_pickup_tasks)"
+                )
+            ]
+            business_values = connection.execute(
+                """
+                SELECT pickup_task_id, schedule_id, opshop_id, pickup_date,
+                       task_type, generated_from, status, dispatch_date,
+                       driver_id, trip_no, notes, created_at, updated_at
+                FROM opshop_pickup_tasks
+                """
+            ).fetchone()
+            sequence = connection.execute(
+                "SELECT trip_sequence FROM opshop_pickup_tasks"
+            ).fetchone()[0]
+        self.assertEqual(1, columns.count("trip_sequence"))
+        self.assertEqual(before, business_values)
+        self.assertIsNone(sequence)
 
     def test_existing_opshop_summary_row_without_category_route_values_loads_safely(self):
         with sqlite3.connect(self.db_path) as connection:
@@ -585,6 +745,7 @@ class SQLiteManualDispatchRepositoryTest(unittest.TestCase):
     def test_assign_vehicle_to_driver_persists_driver_date_vehicle_selection(self):
         self.service.assign_vehicle_to_driver(
             AssignDriverVehicleRequest(
+                trip_no="trip1",
                 dispatch_date="2026-05-05",
                 driver_id="D001",
                 vehicle_id="V002",
@@ -592,7 +753,7 @@ class SQLiteManualDispatchRepositoryTest(unittest.TestCase):
         )
 
         repository = SQLiteManualDispatchRepository(self.db_path)
-        board = ManualDispatchService(repository).get_board("2026-05-05")
+        board = ManualDispatchService(repository).get_delivery_workspace_board("2026-05-05")
 
         self.assertEqual(1, len(board.driver_vehicle_assignments))
         self.assertEqual("D001", board.driver_vehicle_assignments[0].driver_id)
@@ -602,6 +763,7 @@ class SQLiteManualDispatchRepositoryTest(unittest.TestCase):
     def test_vehicle_selection_is_scoped_by_delivery_date(self):
         self.service.assign_vehicle_to_driver(
             AssignDriverVehicleRequest(
+                trip_no="trip1",
                 dispatch_date="2026-05-05",
                 delivery_date="2026-05-05",
                 driver_id="D001",
@@ -610,6 +772,7 @@ class SQLiteManualDispatchRepositoryTest(unittest.TestCase):
         )
         self.service.assign_vehicle_to_driver(
             AssignDriverVehicleRequest(
+                trip_no="trip1",
                 dispatch_date="2026-05-05",
                 delivery_date="2026-05-06",
                 driver_id="D001",
@@ -618,7 +781,7 @@ class SQLiteManualDispatchRepositoryTest(unittest.TestCase):
         )
 
         repository = SQLiteManualDispatchRepository(self.db_path)
-        board = ManualDispatchService(repository).get_board("2026-05-05")
+        board = ManualDispatchService(repository).get_delivery_workspace_board("2026-05-05")
 
         self.assertEqual(
             [("2026-05-05", "V001"), ("2026-05-06", "V002")],
@@ -642,19 +805,21 @@ class SQLiteManualDispatchRepositoryTest(unittest.TestCase):
 
         self.service.assign_vehicle_to_driver(
             AssignDriverVehicleRequest(
+                trip_no="trip1",
                 dispatch_date="2026-05-05",
                 driver_id="D001",
                 vehicle_id="V002",
             )
         )
 
-        board = self.service.get_board("2026-05-05")
+        board = self.service.get_delivery_workspace_board("2026-05-05")
         self.assertEqual(1, len(board.assignments))
         self.assertFalse(hasattr(board.assignments[0], "vehicle_id"))
 
     def test_duplicate_vehicle_assignment_across_drivers_is_rejected(self):
         self.service.assign_vehicle_to_driver(
             AssignDriverVehicleRequest(
+                trip_no="trip1",
                 dispatch_date="2026-05-05",
                 driver_id="D001",
                 vehicle_id="V001",
@@ -663,13 +828,14 @@ class SQLiteManualDispatchRepositoryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already assigned"):
             self.service.assign_vehicle_to_driver(
                 AssignDriverVehicleRequest(
+                    trip_no="trip1",
                     dispatch_date="2026-05-05",
                     driver_id="D002",
                     vehicle_id="V001",
                 )
             )
 
-        board = self.service.get_board("2026-05-05")
+        board = self.service.get_delivery_workspace_board("2026-05-05")
         self.assertEqual(1, len(board.driver_vehicle_assignments))
         self.assertEqual("D001", board.driver_vehicle_assignments[0].driver_id)
         self.assertEqual("V001", board.driver_vehicle_assignments[0].vehicle_id)
@@ -690,6 +856,7 @@ class SQLiteManualDispatchRepositoryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.service.assign_vehicle_to_driver(
                 AssignDriverVehicleRequest(
+                    trip_no="trip1",
                     dispatch_date="2026-05-05",
                     driver_id="D001",
                     vehicle_id="V999",

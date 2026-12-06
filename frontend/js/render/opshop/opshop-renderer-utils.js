@@ -8,6 +8,41 @@ export function compareText(left, right) {
   });
 }
 
+export function compareRegularRouteSequence(left, right) {
+  const leftSequence = positiveRouteSequence(left.regular_route_sequence);
+  const rightSequence = positiveRouteSequence(right.regular_route_sequence);
+  if (leftSequence !== null && rightSequence === null) {
+    return -1;
+  }
+  if (leftSequence === null && rightSequence !== null) {
+    return 1;
+  }
+  if (leftSequence !== null && rightSequence !== null && leftSequence !== rightSequence) {
+    return leftSequence - rightSequence;
+  }
+  return compareText(left.suburb, right.suburb)
+    || compareText(left.opshop_name, right.opshop_name)
+    || compareText(left.pickup_task_id, right.pickup_task_id);
+}
+
+export function compareCountrysideTripSequence(left, right) {
+  const leftSequence = positiveRouteSequence(left.trip_sequence);
+  const rightSequence = positiveRouteSequence(right.trip_sequence);
+  if (leftSequence !== null && rightSequence === null) {
+    return -1;
+  }
+  if (leftSequence === null && rightSequence !== null) {
+    return 1;
+  }
+  if (leftSequence !== null && rightSequence !== null && leftSequence !== rightSequence) {
+    return leftSequence - rightSequence;
+  }
+  return compareText(left.route_group_name, right.route_group_name)
+    || compareText(left.suburb, right.suburb)
+    || compareText(left.opshop_name, right.opshop_name)
+    || compareText(left.pickup_task_id, right.pickup_task_id);
+}
+
 export function readyPickupCollectionCandidates(board, collections) {
   const reservedKeys = new Set(
     (collections || [])
@@ -105,6 +140,9 @@ export function pickupCategoryLabel(pickup) {
 
 export function changedOpShopAssignments(pickups, state) {
   return (pickups || []).filter((pickup) => {
+    if (pickup.assigned_to_locked) {
+      return false;
+    }
     if (!Object.prototype.hasOwnProperty.call(state.opshopAssignmentDrafts, pickup.pickup_task_id)) {
       return false;
     }
@@ -119,8 +157,34 @@ export function selectedOpShopDriverId(pickup, state) {
   return currentDriverId(pickup);
 }
 
+export function effectiveRegularRouteDriverName(pickup, state) {
+  const hasDraft = Object.prototype.hasOwnProperty.call(
+    state.opshopAssignmentDrafts || {},
+    pickup.pickup_task_id,
+  );
+  const draftDriverId = hasDraft
+    ? state.opshopAssignmentDrafts[pickup.pickup_task_id]
+    : "";
+  const driverId = draftDriverId || (!hasDraft ? currentDriverId(pickup) : "")
+    || pickup.default_driver_id
+    || "";
+  const driver = (state.opshopBoard?.drivers || []).find(
+    (item) => item.driver_id === driverId,
+  );
+  return driver?.name
+    || driverId
+    || pickup.default_driver_name
+    || pickup.default_driver_alias
+    || "";
+}
+
 export function currentDriverId(pickup) {
   return pickup?.assigned_driver_id || pickup?.driver_id || "";
+}
+
+function positiveRouteSequence(value) {
+  const sequence = Number(value);
+  return Number.isInteger(sequence) && sequence > 0 ? sequence : null;
 }
 
 export function defaultDriverHint(pickup, state) {
@@ -135,7 +199,7 @@ export function defaultDriverHint(pickup, state) {
     return "None";
   }
   const defaultDriverExists = (state.opshopBoard?.drivers || []).some(
-    (driver) => driver.driver_id === pickup.default_driver_id,
+    (driver) => driver.driver_id === pickup.default_driver_id && driver.is_available !== false,
   );
   if (pickup.default_driver_id && defaultDriverExists) {
     return `${defaultName} suggested`;

@@ -6,12 +6,17 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from backend.db.invariants import create_invariant_indexes
+from backend.db.delivery_per_trip import mark_per_trip_schema_ready
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "manual_dispatch.sqlite3"
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 SEED_DEMO_DATA_ENV = "MANUAL_DISPATCH_SEED_DEMO_DATA"
+TEST_MODE_ENV = "MANUAL_DISPATCH_TEST_MODE"
+DEFAULT_DB_TEST_ERROR = (
+    "Automated tests may not open the default Manual Dispatch database"
+)
 _ACTIVE_CONNECTIONS = ContextVar(
     "manual_dispatch_active_sqlite_connections",
     default={},
@@ -73,13 +78,17 @@ class _ManagedConnection:
 
 def get_database_path(db_path=None):
     if db_path:
-        return Path(db_path)
+        database_path = Path(db_path)
+    else:
+        configured_path = os.environ.get("MANUAL_DISPATCH_DB_PATH")
+        database_path = Path(configured_path) if configured_path else DEFAULT_DB_PATH
 
-    configured_path = os.environ.get("MANUAL_DISPATCH_DB_PATH")
-    if configured_path:
-        return Path(configured_path)
-
-    return DEFAULT_DB_PATH
+    if _is_env_flag_enabled(TEST_MODE_ENV) and _same_path(
+        database_path,
+        DEFAULT_DB_PATH,
+    ):
+        raise RuntimeError(DEFAULT_DB_TEST_ERROR)
+    return database_path
 
 
 def connect(db_path=None):
@@ -121,15 +130,30 @@ def _connection_key(database_path):
     return str(Path(database_path).resolve()).casefold()
 
 
+def _same_path(left, right):
+    return _connection_key(left) == _connection_key(right)
+
+
 def initialize_database(db_path=None):
     with connect(db_path) as connection:
         is_fresh_database = not _table_exists(connection, "manual_orders")
+        has_existing_delivery_tables = any(
+            _table_exists(connection, table)
+            for table in ("manual_driver_vehicle_assignments", "delivery_run_sheets")
+        )
         schema = SCHEMA_PATH.read_text(encoding="utf-8")
         schema_statements, seed_statements = _split_schema_and_seed(schema)
         connection.executescript(schema_statements)
         _ensure_manual_dispatch_columns(connection)
+        # Legacy databases may not have invoice_number until the compatibility pass.
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_manual_orders_invoice_number "
+            "ON manual_orders (invoice_number)"
+        )
         if is_fresh_database:
             create_invariant_indexes(connection)
+            if not has_existing_delivery_tables:
+                mark_per_trip_schema_ready(connection)
         if _is_env_flag_enabled(SEED_DEMO_DATA_ENV, default=False):
             connection.executescript(seed_statements)
         connection.commit()
@@ -164,7 +188,9 @@ def _is_env_flag_enabled(name, default=False):
 
 def _ensure_manual_dispatch_columns(connection):
     _ensure_order_product_line_units(connection)
+    _ensure_delivery_order_area_overrides(connection)
     _ensure_column(connection, "manual_orders", "invoice_number", "TEXT")
+    _ensure_column(connection, "manual_orders", "invoice_date", "TEXT")
     _ensure_column(connection, "manual_orders", "order_no", "TEXT")
     _ensure_column(connection, "manual_orders", "phone", "TEXT")
     _ensure_column(connection, "manual_orders", "status", "TEXT NOT NULL DEFAULT 'ACTIVE'")
@@ -397,6 +423,13 @@ def _ensure_manual_dispatch_columns(connection):
         "TEXT NOT NULL DEFAULT 'NORMAL'",
     )
     _ensure_column(connection, "opshop_pickup_schedules", "route_group_id", "TEXT")
+    _ensure_column(
+        connection,
+        "opshop_pickup_schedules",
+        "regular_route_sequence",
+        "INTEGER",
+    )
+    _ensure_column(connection, "opshop_pickup_tasks", "trip_sequence", "INTEGER")
     connection.execute(
         """
         UPDATE opshop_pickup_schedules
@@ -405,6 +438,22 @@ def _ensure_manual_dispatch_columns(connection):
         """
     )
     _backfill_manual_order_numbers(connection)
+
+
+def _ensure_delivery_order_area_overrides(connection):
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS delivery_order_area_overrides (
+            order_id TEXT PRIMARY KEY,
+            delivery_area TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            updated_by TEXT,
+            CHECK(delivery_area IN ('SOUTHEAST', 'LOCAL')),
+            FOREIGN KEY(order_id) REFERENCES manual_orders(order_id)
+                ON DELETE CASCADE
+        )
+        """
+    )
 
 
 def _ensure_order_product_line_units(connection):
@@ -617,6 +666,20 @@ def _ensure_driver_vehicle_assignment_key(connection):
         )
         if row["pk"]
     ]
+    if primary_key_columns == [
+        "dispatch_date", "delivery_date", "driver_id", "trip_no"
+    ]:
+        return
+    columns = {
+        row["name"]
+        for row in connection.execute(
+            "PRAGMA table_info(manual_driver_vehicle_assignments)"
+        ).fetchall()
+    }
+    if "trip_no" in columns:
+        raise RuntimeError(
+            "Unexpected per-trip vehicle schema; explicit migration is required."
+        )
     if primary_key_columns == ["dispatch_date", "delivery_date", "driver_id"]:
         return
 

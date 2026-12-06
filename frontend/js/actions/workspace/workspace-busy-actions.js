@@ -1,3 +1,5 @@
+import { deliveryVehicleKey } from "../../utils/delivery-vehicle-utils.js";
+
 export function createWorkspaceBusyActions(context) {
   const {
     api,
@@ -9,6 +11,7 @@ export function createWorkspaceBusyActions(context) {
 
   const handleWorkspaceMigrationGuard = (...args) => context.actions.handleWorkspaceMigrationGuard(...args);
   const renderDeliveryWorkspacePreservingScroll = (...args) => context.actions.renderDeliveryWorkspacePreservingScroll(...args);
+  const renderOpShopWorkspacePreservingScroll = (...args) => context.actions.renderOpShopWorkspacePreservingScroll(...args);
   const captureMutationContext = (...args) => context.actions.captureMutationContext(...args);
   const nextActionToken = (...args) => context.actions.nextActionToken(...args);
   const isDeliveryMutationCurrent = (...args) => context.actions.isDeliveryMutationCurrent(...args);
@@ -56,13 +59,22 @@ export function createWorkspaceBusyActions(context) {
     }
   }
 
-  async function runOpShopAction(actionKey, callback, onError = null) {
+  async function runOpShopAction(
+    actionKey,
+    callback,
+    onError = null,
+    { preserveScroll = false } = {},
+  ) {
     const context = captureMutationContext();
     const token = nextActionToken();
     state.opshopBusyActionKeys = state.opshopBusyActionKeys || {};
     setBusyAction(state.opshopBusyActionKeys, actionKey, token);
     state.opshopActionError = "";
-    renderWorkspace();
+    if (preserveScroll) {
+      renderOpShopWorkspacePreservingScroll();
+    } else {
+      renderWorkspace();
+    }
     try {
       await callback(context);
     } catch (error) {
@@ -78,14 +90,20 @@ export function createWorkspaceBusyActions(context) {
       }
     } finally {
       if (clearBusyAction(state.opshopBusyActionKeys, actionKey, token)) {
-        renderWorkspace();
+        if (!preserveScroll || isOpShopMutationCurrent(context)) {
+          if (preserveScroll) {
+            renderOpShopWorkspacePreservingScroll();
+          } else {
+            renderWorkspace();
+          }
+        }
       }
     }
   }
 
   function isDeliveryGenerationBusy(confirmation) {
     return Boolean(state.deliveryBusyActionKeys?.[
-      `delivery-generate:${confirmation.delivery_date}:${confirmation.driver_id}`
+      `delivery-generate:${deliveryVehicleKey(confirmation.delivery_date, confirmation.driver_id, confirmation.trip_no)}`
     ]);
   }
 
@@ -109,6 +127,7 @@ export function createWorkspaceBusyActions(context) {
       ).find(
         (item) =>
           item.dataset.driverId === confirmation.driver_id
+          && (workspace !== "delivery" || item.dataset.tripNo === confirmation.trip_no)
           && item.dataset.serviceDate === (
             confirmation.delivery_date || confirmation.pickup_date
           ),

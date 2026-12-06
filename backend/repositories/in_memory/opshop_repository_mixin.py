@@ -121,6 +121,7 @@ class InMemoryOpShopRepositoryMixin:
                     pickup_category=schedule.pickup_category,
                     route_group_id=schedule.route_group_id,
                     route_group_name=None,
+                    regular_route_sequence=schedule.regular_route_sequence,
                 )
             )
         return sorted(
@@ -161,6 +162,7 @@ class InMemoryOpShopRepositoryMixin:
                     pickup_category=schedule.pickup_category,
                     route_group_id=schedule.route_group_id,
                     route_group_name=None,
+                    regular_route_sequence=schedule.regular_route_sequence,
                 )
             )
         return sorted(
@@ -204,6 +206,7 @@ class InMemoryOpShopRepositoryMixin:
                     pickup_category=schedule.pickup_category,
                     route_group_id=schedule.route_group_id,
                     route_group_name=route_group.route_group_name,
+                    regular_route_sequence=schedule.regular_route_sequence,
                 )
             )
         return sorted(
@@ -259,6 +262,7 @@ class InMemoryOpShopRepositoryMixin:
                     pickup_category=schedule.pickup_category,
                     route_group_id=schedule.route_group_id,
                     route_group_name=route_group.route_group_name if route_group else None,
+                    regular_route_sequence=schedule.regular_route_sequence,
                 )
             )
         return sorted(
@@ -354,12 +358,12 @@ class InMemoryOpShopRepositoryMixin:
             ),
         )
 
-    def list_oncall_opshop_pickup_board_items(self, dispatch_date):
+    def list_oncall_opshop_pickup_board_items(self, start_date):
         items = []
         for task in self.opshop_pickup_tasks:
             if task.status not in {"ACTIVE", "ASSIGNED"}:
                 continue
-            if task.pickup_date < dispatch_date:
+            if task.pickup_date < start_date:
                 continue
             if task.generated_from != "ON_CALL":
                 continue
@@ -458,6 +462,13 @@ class InMemoryOpShopRepositoryMixin:
         task = self.get_opshop_pickup_task(pickup_task_id)
         if not task:
             return None
+        same_scope = (
+            status == "ASSIGNED"
+            and task.status == "ASSIGNED"
+            and task.driver_id == driver_id
+        )
+        if not same_scope:
+            task.trip_sequence = None
         task.status = status
         task.driver_id = driver_id
         task.trip_no = trip_no
@@ -504,6 +515,10 @@ class InMemoryOpShopRepositoryMixin:
             pickup_category=schedule.pickup_category if schedule else "NORMAL",
             route_group_id=schedule.route_group_id if schedule else None,
             route_group_name=self.get_countryside_route_group(schedule.route_group_id).route_group_name if schedule and schedule.route_group_id and self.get_countryside_route_group(schedule.route_group_id) else None,
+            regular_route_sequence=(
+                schedule.regular_route_sequence if schedule else None
+            ),
+            trip_sequence=task.trip_sequence,
         )
 
 

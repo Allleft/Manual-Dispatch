@@ -12,6 +12,8 @@ import {
 } from "../utils/dom-utils.js";
 import { formatOptional, truncateText } from "../utils/format-utils.js";
 import { createIcon } from "../utils/icon-utils.js";
+import { driversForAssignment } from "../utils/driver-utils.js";
+import { getCountrysideTemplateRouteGroupPanelId } from "../utils/opshop-countryside-accordion-utils.js";
 
 export function renderCountrysideOpShopPickupListModal({
   onCancelForm,
@@ -39,6 +41,7 @@ export function renderCountrysideOpShopPickupListModal({
   onStartNewRouteGroup,
   onStartRemoveRouteTemplate,
   onStartRenameRouteGroup,
+  onToggleRouteGroup,
   onUpdateAssignedDriver,
   onUpdateForm,
   onUpdatePickup,
@@ -88,6 +91,7 @@ export function renderCountrysideOpShopPickupListModal({
       onStartNewRouteGroup,
       onStartRemoveRouteTemplate,
       onStartRenameRouteGroup,
+      onToggleRouteGroup,
       onUpdateRouteGroupForm,
       onUpdateRouteTemplateForm,
     }),
@@ -124,6 +128,7 @@ export function createCountrysideRouteManagementPanel({
   onStartNewRouteGroup,
   onStartRemoveRouteTemplate,
   onStartRenameRouteGroup,
+  onToggleRouteGroup,
   onUpdateRouteGroupForm,
   onUpdateRouteTemplateForm,
 }) {
@@ -136,6 +141,20 @@ export function createCountrysideRouteManagementPanel({
       onStartNewRouteGroup,
       onStartRenameRouteGroup,
     }),
+    createRouteGroupOverview({
+      onAddRouteTemplate,
+      onCancelRouteTemplateForm,
+      onCloseRouteTemplateDetail,
+      onMoveRouteTemplate,
+      onOpenRouteTemplateDetail,
+      onRemoveRouteTemplate,
+      onSelectRouteGroup,
+      onStartAddRouteTemplate,
+      onStartMoveRouteTemplate,
+      onStartRemoveRouteTemplate,
+      onToggleRouteGroup,
+      onUpdateRouteTemplateForm,
+    }),
     createErrorMessage(),
     createRouteGroupForm({
       onCancelRouteGroupForm,
@@ -143,20 +162,6 @@ export function createCountrysideRouteManagementPanel({
       onDisableRouteGroup,
       onRenameRouteGroup,
       onUpdateRouteGroupForm,
-    }),
-    createRouteTemplateForm({
-      onAddRouteTemplate,
-      onCancelRouteTemplateForm,
-      onMoveRouteTemplate,
-      onRemoveRouteTemplate,
-      onUpdateRouteTemplateForm,
-    }),
-    createRouteTemplateDetailPanel({ onCloseRouteTemplateDetail }),
-    createRouteTemplatesSection({
-      onOpenRouteTemplateDetail,
-      onStartAddRouteTemplate,
-      onStartMoveRouteTemplate,
-      onStartRemoveRouteTemplate,
     }),
   );
   return panel;
@@ -258,7 +263,7 @@ function createRouteGroupManagement({
   const actions = document.createElement("div");
   actions.className = "opshop-route-management-actions";
   actions.append(
-    createSmallActionButton("New Route", onStartNewRouteGroup),
+    createSmallActionButton("Add Route Group", onStartNewRouteGroup),
     createSmallActionButton("Rename", onStartRenameRouteGroup, {
       disabled: !state.selectedCountrysideRouteGroupId,
     }),
@@ -269,6 +274,199 @@ function createRouteGroupManagement({
 
   wrapper.append(label, actions);
   return wrapper;
+}
+
+function createRouteGroupOverview({
+  onAddRouteTemplate,
+  onCancelRouteTemplateForm,
+  onCloseRouteTemplateDetail,
+  onMoveRouteTemplate,
+  onOpenRouteTemplateDetail,
+  onRemoveRouteTemplate,
+  onSelectRouteGroup,
+  onStartAddRouteTemplate,
+  onStartMoveRouteTemplate,
+  onStartRemoveRouteTemplate,
+  onToggleRouteGroup,
+  onUpdateRouteTemplateForm,
+}) {
+  const section = document.createElement("section");
+  section.className = "opshop-list-section opshop-route-group-overview";
+  const title = document.createElement("h3");
+  title.className = "opshop-list-section-heading";
+  title.textContent = "Countryside Templates by Route Group";
+  section.append(title);
+
+  if (!state.countrysideRouteGroups.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty-board";
+    empty.textContent = "No active Countryside Route Groups.";
+    section.append(empty);
+    return section;
+  }
+
+  const accordion = document.createElement("div");
+  accordion.className = "opshop-route-group-accordion";
+  state.countrysideRouteGroups.forEach((routeGroup) => {
+    const candidates = state.countrysideOpShopPickupScheduleCandidates.filter(
+      (candidate) => candidate.route_group_id === routeGroup.route_group_id,
+    );
+    const isExpanded = Boolean(
+      state.expandedCountrysideTemplateRouteGroups?.[routeGroup.route_group_id],
+    );
+    const panelId = getCountrysideTemplateRouteGroupPanelId(routeGroup.route_group_id);
+    const item = document.createElement("article");
+    item.className = "opshop-route-group-accordion-item";
+    item.dataset.routeGroupId = routeGroup.route_group_id;
+    if (state.selectedCountrysideRouteGroupId === routeGroup.route_group_id) {
+      item.classList.add("selected");
+    }
+
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "opshop-route-group-accordion-toggle";
+    toggle.setAttribute("aria-expanded", String(isExpanded));
+    toggle.setAttribute("aria-controls", panelId);
+    toggle.addEventListener("click", () => onToggleRouteGroup(routeGroup.route_group_id));
+
+    const identity = document.createElement("span");
+    identity.className = "opshop-route-group-accordion-identity";
+    const name = document.createElement("strong");
+    name.textContent = routeGroup.route_group_name;
+    const count = document.createElement("span");
+    count.className = "opshop-route-group-accordion-count";
+    count.textContent = `${candidates.length} OP SHOP${candidates.length === 1 ? "" : "s"}`;
+    identity.append(name, count);
+    toggle.append(identity, createIcon(isExpanded ? "chevron-up" : "chevron-down"));
+
+    const body = document.createElement("div");
+    body.id = panelId;
+    body.className = "opshop-route-group-accordion-body";
+    body.hidden = !isExpanded;
+
+    const bodyActions = document.createElement("div");
+    bodyActions.className = "opshop-route-group-accordion-actions";
+    const addButton = createSmallActionButton(
+      "Add OP SHOP",
+      async () => {
+        if (state.selectedCountrysideRouteGroupId !== routeGroup.route_group_id) {
+          await onSelectRouteGroup(routeGroup.route_group_id);
+        }
+        onStartAddRouteTemplate();
+      },
+      { disabled: state.isCountrysideOpShopPickupListLoading },
+    );
+    bodyActions.append(addButton);
+    body.append(bodyActions);
+
+    if (
+      state.countrysideRouteTemplateFormMode === "add" &&
+      state.selectedCountrysideRouteGroupId === routeGroup.route_group_id
+    ) {
+      const form = createRouteTemplateForm({
+        onAddRouteTemplate,
+        onCancelRouteTemplateForm,
+        onUpdateRouteTemplateForm,
+      });
+      form.classList.add("opshop-route-template-inline-panel");
+      body.append(form);
+    }
+
+    if (!candidates.length) {
+      const empty = document.createElement("p");
+      empty.className = "hint-row";
+      empty.textContent = "No active OP SHOP memberships.";
+      body.append(empty);
+    } else {
+      const list = document.createElement("div");
+      list.className = "opshop-route-group-member-list";
+      candidates.forEach((candidate) => {
+        const template = {
+          ...candidate,
+          name: candidate.name || candidate.opshop_name,
+        };
+        list.append(createRouteGroupMemberRow(template, {
+          onCancelRouteTemplateForm,
+          onCloseRouteTemplateDetail,
+          onMoveRouteTemplate,
+          onOpenRouteTemplateDetail,
+          onRemoveRouteTemplate,
+          onSelectRouteGroup,
+          onStartMoveRouteTemplate,
+          onStartRemoveRouteTemplate,
+          onUpdateRouteTemplateForm,
+        }));
+      });
+      body.append(list);
+    }
+    item.append(toggle, body);
+    accordion.append(item);
+  });
+  section.append(accordion);
+  return section;
+}
+
+function createRouteGroupMemberRow(
+  template,
+  {
+    onCancelRouteTemplateForm,
+    onCloseRouteTemplateDetail,
+    onMoveRouteTemplate,
+    onOpenRouteTemplateDetail,
+    onRemoveRouteTemplate,
+    onSelectRouteGroup,
+    onStartMoveRouteTemplate,
+    onStartRemoveRouteTemplate,
+    onUpdateRouteTemplateForm,
+  },
+) {
+  const row = document.createElement("article");
+  row.className = "opshop-route-group-member-row";
+  row.dataset.scheduleId = template.schedule_id;
+
+  const identity = document.createElement("div");
+  identity.className = "opshop-route-group-member-identity";
+  const name = document.createElement("strong");
+  name.textContent = template.name || template.schedule_id;
+  const suburb = document.createElement("span");
+  suburb.textContent = formatOptional(template.suburb);
+  identity.append(name, suburb);
+
+  const actions = document.createElement("div");
+  actions.className = "opshop-route-group-member-actions";
+  actions.append(
+    createSmallActionButton("View", async () => {
+      if (state.selectedCountrysideRouteGroupId !== template.route_group_id) {
+        await onSelectRouteGroup(template.route_group_id);
+      }
+      onOpenRouteTemplateDetail(template);
+    }),
+    createSmallActionButton("Move", () => onStartMoveRouteTemplate(template)),
+    createSmallActionButton("Remove", () => onStartRemoveRouteTemplate(template)),
+  );
+
+  row.append(identity, actions);
+  if (
+    ["move", "remove"].includes(state.countrysideRouteTemplateFormMode) &&
+    state.countrysideRouteTemplateEditingScheduleId === template.schedule_id
+  ) {
+    const form = createRouteTemplateForm({
+      onCancelRouteTemplateForm,
+      onMoveRouteTemplate,
+      onRemoveRouteTemplate,
+      onUpdateRouteTemplateForm,
+    });
+    form.classList.add("opshop-route-template-inline-panel");
+    row.append(form);
+  } else if (
+    !state.countrysideRouteTemplateFormMode &&
+    state.activeCountrysideRouteTemplateDetailId === template.schedule_id
+  ) {
+    const detail = createRouteTemplateDetailPanel({ onCloseRouteTemplateDetail });
+    detail.classList.add("opshop-route-template-inline-panel");
+    row.append(detail);
+  }
+  return row;
 }
 
 function createErrorMessage() {
@@ -426,6 +624,12 @@ function createRouteTemplateForm({
       "Secondary Phone",
       "secondary_phone",
       state.countrysideRouteTemplateForm.secondary_phone,
+      onUpdateRouteTemplateForm,
+    ),
+    createTextField(
+      "Pickup Frequency",
+      "pickup_frequency",
+      state.countrysideRouteTemplateForm.pickup_frequency,
       onUpdateRouteTemplateForm,
     ),
     createTextField("Time Window", "time_window", state.countrysideRouteTemplateForm.time_window, onUpdateRouteTemplateForm),
@@ -615,7 +819,7 @@ function createAddForm({ onCancelForm, onCreatePickup, onUpdateForm }) {
       "Assigned Driver",
       state.countrysideOpShopPickupForm.assigned_driver_id,
       (value) => onUpdateForm("assigned_driver_id", value),
-      { pickupDate: state.countrysideOpShopPickupForm.pickup_date },
+      { forAssignment: true, pickupDate: state.countrysideOpShopPickupForm.pickup_date },
     ),
     createNotesInput(onUpdateForm),
     disabledHint,
@@ -660,7 +864,10 @@ function createEditForm({ onCancelForm, onStartDelete, onUpdateForm, onUpdatePic
       "Assigned to",
       state.countrysideOpShopPickupForm.assigned_driver_id,
       (value) => onUpdateForm("assigned_driver_id", value),
-      { disabled: lockState.isLocked, pickupDate: state.countrysideOpShopPickupForm.pickup_date },
+      {
+        disabled: lockState.isLocked, pickupDate: state.countrysideOpShopPickupForm.pickup_date,
+        forAssignment: true, currentDriverId: pickup && (pickup.assigned_driver_id || pickup.driver_id),
+      },
     ),
     createNotesInput(onUpdateForm),
     createFormActions({
@@ -790,7 +997,10 @@ function createDriverSelect(labelText, value, onChange, options = {}) {
     state.isCountrysideOpShopPickupSaving ||
     state.isCountrysideRouteTemplateSaving;
   select.append(createOption("", "Unassigned", !value));
-  getCountrysideDrivers().forEach((driver) => {
+  const drivers = options.forAssignment
+    ? driversForAssignment(getCountrysideDrivers(), options.currentDriverId || (options.disabled ? value : ""))
+    : getCountrysideDrivers();
+  drivers.forEach((driver) => {
     const hasSavedFinalSummary = options.pickupDate
       ? isDriverFinalizedForPickup(driver.driver_id, options.pickupDate)
       : false;
@@ -1413,7 +1623,9 @@ function createAssignedToSelect(pickup, onUpdateAssignedDriver) {
     isFinalSummaryLocked || isGeneratedFinalSummaryLocked,
   );
   select.append(createOption("", "Unassigned", !selectedDriverId));
-  getCountrysideDrivers().forEach((driver) => {
+  driversForAssignment(
+    getCountrysideDrivers(), pickup.assigned_driver_id || pickup.driver_id,
+  ).forEach((driver) => {
     const hasSavedFinalSummary = isDriverFinalizedForPickup(driver.driver_id, pickup.pickup_date);
     const option = createOption(
       driver.driver_id,

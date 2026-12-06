@@ -1,8 +1,14 @@
 PRAGMA foreign_keys = ON;
 
+CREATE TABLE IF NOT EXISTS manual_dispatch_schema_capabilities (
+    capability TEXT PRIMARY KEY,
+    version INTEGER NOT NULL CHECK(version > 0)
+);
+
 CREATE TABLE IF NOT EXISTS manual_orders (
     order_id TEXT PRIMARY KEY,
     invoice_number TEXT,
+    invoice_date TEXT,
     order_no TEXT,
     company_name TEXT,
     phone TEXT,
@@ -38,6 +44,16 @@ CREATE TABLE IF NOT EXISTS order_product_lines (
     CHECK(product_code IS NULL OR length(product_code) <= 40),
     CHECK(package_quantity IS NULL OR package_quantity >= 0),
     CHECK(package_unit IS NULL OR length(package_unit) <= 20),
+    FOREIGN KEY(order_id) REFERENCES manual_orders(order_id)
+        ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS delivery_order_area_overrides (
+    order_id TEXT PRIMARY KEY,
+    delivery_area TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_by TEXT,
+    CHECK(delivery_area IN ('SOUTHEAST', 'LOCAL')),
     FOREIGN KEY(order_id) REFERENCES manual_orders(order_id)
         ON DELETE CASCADE
 );
@@ -87,9 +103,11 @@ CREATE TABLE IF NOT EXISTS manual_driver_vehicle_assignments (
     delivery_date TEXT NOT NULL,
     driver_id TEXT NOT NULL,
     vehicle_id TEXT NOT NULL,
+    trip_no TEXT,
     created_at TEXT,
     updated_at TEXT,
-    PRIMARY KEY(dispatch_date, delivery_date, driver_id),
+    PRIMARY KEY(dispatch_date, delivery_date, driver_id, trip_no),
+    CHECK(trip_no IS NULL OR trip_no IN ('trip1', 'trip2')),
     FOREIGN KEY(driver_id) REFERENCES manual_drivers(driver_id),
     FOREIGN KEY(vehicle_id) REFERENCES manual_vehicles(vehicle_id)
 );
@@ -155,6 +173,7 @@ CREATE TABLE IF NOT EXISTS opshop_pickup_schedules (
     default_driver_id TEXT,
     default_driver_alias TEXT,
     default_driver_name_snapshot TEXT,
+    regular_route_sequence INTEGER,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     CHECK(run_type IN ('STANDARD', 'REGULAR', 'ON_CALL')),
@@ -165,6 +184,7 @@ CREATE TABLE IF NOT EXISTS opshop_pickup_schedules (
     ),
     CHECK(run_day IS NOT NULL OR run_type = 'ON_CALL' OR review_required = 1),
     CHECK(fortnight_group IS NULL OR fortnight_group IN ('A', 'B')),
+    CHECK(regular_route_sequence IS NULL OR regular_route_sequence > 0),
     FOREIGN KEY(opshop_id) REFERENCES opshop_locations(opshop_id),
     FOREIGN KEY(route_group_id) REFERENCES opshop_countryside_route_groups(route_group_id)
 );
@@ -181,12 +201,14 @@ CREATE TABLE IF NOT EXISTS opshop_pickup_tasks (
     driver_id TEXT,
     trip_no TEXT,
     notes TEXT,
+    trip_sequence INTEGER,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     CHECK(task_type = 'OPSHOP_PICKUP'),
     CHECK(generated_from IN ('STANDARD', 'REGULAR', 'ON_CALL', 'MANUAL')),
     CHECK(status IN ('ACTIVE', 'ASSIGNED', 'CANCELLED', 'COMPLETED')),
     CHECK(trip_no IS NULL OR trip_no IN ('trip1', 'trip2')),
+    CHECK(trip_sequence IS NULL OR trip_sequence > 0),
     FOREIGN KEY(schedule_id) REFERENCES opshop_pickup_schedules(schedule_id),
     FOREIGN KEY(opshop_id) REFERENCES opshop_locations(opshop_id),
     FOREIGN KEY(driver_id) REFERENCES manual_drivers(driver_id)
@@ -279,6 +301,7 @@ CREATE TABLE IF NOT EXISTS delivery_run_sheets (
     dispatch_date TEXT NOT NULL,
     delivery_date TEXT NOT NULL,
     driver_id TEXT NOT NULL,
+    trip_no TEXT,
     driver_name_snapshot TEXT NOT NULL,
     vehicle_id TEXT,
     vehicle_rego_snapshot TEXT,
@@ -295,7 +318,7 @@ CREATE TABLE IF NOT EXISTS delivery_run_sheets (
     closed_at TEXT,
     closed_by_account_id INTEGER,
     closed_by_account_name TEXT,
-    UNIQUE(dispatch_date, delivery_date, driver_id),
+    CHECK(trip_no IS NULL OR trip_no IN ('trip1', 'trip2')),
     CHECK(status IN ('GENERATED', 'SAVED')),
     CHECK(execution_status IN ('OPEN', 'CLOSED')),
     FOREIGN KEY(saved_by_account_id) REFERENCES operator_accounts(id)
@@ -331,6 +354,12 @@ CREATE TABLE IF NOT EXISTS delivery_run_sheet_rows (
     FOREIGN KEY(run_sheet_id) REFERENCES delivery_run_sheets(run_sheet_id)
         ON DELETE CASCADE
 );
+
+CREATE INDEX IF NOT EXISTS idx_delivery_run_sheet_rows_task
+ON delivery_run_sheet_rows (task_type, task_id);
+
+CREATE INDEX IF NOT EXISTS idx_delivery_run_sheet_rows_order_snapshot
+ON delivery_run_sheet_rows (task_type, order_id_snapshot);
 
 CREATE TABLE IF NOT EXISTS delivery_run_sheet_outcomes (
     outcome_id TEXT PRIMARY KEY,

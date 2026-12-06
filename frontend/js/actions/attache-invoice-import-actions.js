@@ -2,6 +2,7 @@ import {
   apiCommitAttacheInvoicePdfImport,
   apiPreviewAttacheInvoicePdfImport,
 } from "../api/manual-dispatch-api.js";
+import { importDuplicateConflictMessage } from "../utils/import-duplicate-utils.js";
 
 
 export function createAttacheInvoiceImportActions({
@@ -108,6 +109,7 @@ export function createAttacheInvoiceImportActions({
       state.attacheInvoiceImportSuccess =
         `Imported ${response.imported_count || 0} Delivery Orders. `
         + `${response.skipped_count || 0} rows skipped.`;
+      state.attacheInvoiceImportError = importDuplicateConflictMessage(response);
       state.attacheInvoiceImportRows = state.attacheInvoiceImportRows.map((row) =>
         row.selected ? { ...row, selected: false } : row,
       );

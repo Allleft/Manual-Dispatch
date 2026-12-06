@@ -17,6 +17,23 @@ export async function apiGetDeliverySpecifications() {
   return requestJson("/api/manual-dispatch/delivery/specifications");
 }
 
+export async function apiLookupDeliveryOrdersByInvoice(invoiceNumber) {
+  return requestJson("/api/manual-dispatch/delivery/orders/lookup", {
+    query: { invoice_number: invoiceNumber },
+  });
+}
+
+export async function apiGetDeliveryOrderCancellationEligibility(orderId) {
+  return requestJson(`/api/manual-dispatch/delivery/orders/${encodeURIComponent(orderId)}/cancellation-eligibility`);
+}
+
+export async function apiClassifyDeliveryArea(suburb, postcode) {
+  return requestJson("/api/manual-dispatch/delivery/area-classification", {
+    method: "POST",
+    body: { suburb, postcode },
+  });
+}
+
 export async function apiListDeliveryRunSheets(dispatchDate, status = "") {
   return requestJson("/api/manual-dispatch/delivery/run-sheets", {
     query: { dispatch_date: dispatchDate, status },
@@ -150,9 +167,67 @@ export async function apiPreviewDeliveryAttacheInvoices(files) {
   );
 }
 
+export async function apiPreviewDirectAttacheInvoice(invoiceNumber) {
+  return requestJson(
+    "/api/manual-dispatch/delivery/orders/import-attache-direct-preview",
+    {
+      method: "POST",
+      body: { invoice_number: invoiceNumber },
+    },
+  );
+}
+
+export async function apiPreviewDeliveryAttacheCurrentFutureInvoices() {
+  return requestJson(
+    "/api/manual-dispatch/delivery/orders/import-attache-current-future-preview",
+    { method: "POST" },
+  );
+}
+
+export async function apiCommitDeliveryAttacheCurrentFutureInvoices(payload) {
+  return requestJson(
+    "/api/manual-dispatch/delivery/orders/import-attache-current-future-commit",
+    {
+      method: "POST",
+      body: payload,
+    },
+  );
+}
+
 export async function apiCommitDeliveryAttacheInvoices(payload) {
   return requestJson(
     "/api/manual-dispatch/delivery/orders/import-attache-pdf-commit",
+    {
+      method: "POST",
+      body: payload,
+    },
+  );
+}
+
+export async function apiUpdateDeliveryOrderArea(orderId, deliveryArea) {
+  return requestJson(
+    `/api/manual-dispatch/delivery/orders/${encodeURIComponent(orderId)}/delivery-area`,
+    {
+      method: "PATCH",
+      body: { delivery_area: deliveryArea },
+    },
+  );
+}
+
+export async function apiPreviewDeliveryDockets(files) {
+  const formData = new FormData();
+  Array.from(files || []).forEach((file) => {
+    formData.append("files", file);
+  });
+  return requestFormData(
+    "/api/manual-dispatch/delivery/orders/import-delivery-docket-docx-preview",
+    formData,
+  );
+}
+
+export async function apiCommitDeliveryDockets(payload) {
+  return requestJson(
+    "/api/manual-dispatch/delivery/orders/import-delivery-docket-docx-commit",
     {
       method: "POST",
       body: payload,

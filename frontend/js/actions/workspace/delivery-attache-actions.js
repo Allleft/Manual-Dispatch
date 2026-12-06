@@ -1,3 +1,13 @@
+import { applyDeliveryAreaClassification } from "../../utils/delivery-area-utils.js";
+import { normalizeDeliveryOrderUrgency } from "../../utils/delivery-order-priority-utils.js";
+import { importDuplicateConflictMessage } from "../../utils/import-duplicate-utils.js";
+import {
+  captureElementScroll,
+  restoreElementScroll,
+} from "../../utils/scroll-utils.js";
+
+const MAX_ATTACHE_IMPORT_FILES = 30;
+
 export function createDeliveryAttacheActions(context) {
   const {
     api,
@@ -14,25 +24,95 @@ export function createDeliveryAttacheActions(context) {
 
   function openDeliveryAttacheImport() {
     invalidateDeliveryAttachePreview();
+    invalidateDeliveryAttacheDirectLookup();
+    context.actions.invalidateDeliveryDocketPreview?.();
     state.deliveryAttacheImportState = {
       ...defaultDeliveryAttacheImportState(),
       isOpen: true,
     };
+    state.deliveryDocumentImportState = {
+      isOpen: true,
+      source: "chooser",
+    };
+    state.deliveryDocketImportState = context.actions.defaultDeliveryDocketImportState?.()
+      || defaultDeliveryDocketImportStateFallback();
+    state.deliveryAttacheCurrentFutureImportState =
+      context.actions.defaultDeliveryAttacheCurrentFutureImportState?.()
+      || defaultDeliveryAttacheCurrentFutureImportStateFallback();
     renderWorkspace();
   }
 
   function closeDeliveryAttacheImport() {
-    if (hasDeliveryAttacheDraft() && !confirmAction("Discard the current Attaché invoice import?")) {
+    const hasDocketDraft = context.actions.hasDeliveryDocketDraft?.() || false;
+    const hasCurrentFutureDraft =
+      context.actions.hasDeliveryAttacheCurrentFutureDraft?.() || false;
+    if (
+      (hasDeliveryAttacheDraft() || hasDocketDraft || hasCurrentFutureDraft)
+      && !confirmAction("Discard the current Delivery Document import?")
+    ) {
       return;
     }
     invalidateDeliveryAttachePreview();
+    invalidateDeliveryAttacheDirectLookup();
+    context.actions.invalidateDeliveryDocketPreview?.();
     state.deliveryAttacheImportState = defaultDeliveryAttacheImportState();
+    state.deliveryDocumentImportState = {
+      isOpen: false,
+      source: "chooser",
+    };
+    state.deliveryDocketImportState = context.actions.defaultDeliveryDocketImportState?.()
+      || defaultDeliveryDocketImportStateFallback();
+    state.deliveryAttacheCurrentFutureImportState =
+      context.actions.defaultDeliveryAttacheCurrentFutureImportState?.()
+      || defaultDeliveryAttacheCurrentFutureImportStateFallback();
+    renderWorkspace();
+  }
+
+  function chooseDeliveryImportSource(source) {
+    if (![
+      "attache",
+      "docket",
+      "attache-direct",
+      "attache-current-future",
+    ].includes(source)) {
+      return;
+    }
+    invalidateDeliveryAttacheDirectLookup();
+    context.actions.invalidateDeliveryAttacheCurrentFutureRequests?.();
+    state.deliveryDocumentImportState = {
+      isOpen: true,
+      source,
+    };
+    renderWorkspace();
+  }
+
+  function backDeliveryImportToSources() {
+    invalidateDeliveryAttachePreview();
+    invalidateDeliveryAttacheDirectLookup();
+    context.actions.invalidateDeliveryDocketPreview?.();
+    state.deliveryDocumentImportState = {
+      isOpen: true,
+      source: "chooser",
+    };
     renderWorkspace();
   }
 
   function updateDeliveryAttacheImportFiles(files, { source = "chooser" } = {}) {
     invalidateDeliveryAttachePreview();
     const selectedFiles = Array.from(files || []);
+    if (selectedFiles.length > MAX_ATTACHE_IMPORT_FILES) {
+      state.deliveryAttacheImportState = {
+        ...(state.deliveryAttacheImportState || defaultDeliveryAttacheImportState()),
+        files: [],
+        rows: [],
+        step: "files",
+        expandedRowIds: {},
+        error: "You can import up to 30 files at a time.",
+        success: "",
+      };
+      renderWorkspace();
+      return;
+    }
     const pdfFiles = selectedFiles.filter(isPdfFile);
     const rejectedCount = selectedFiles.length - pdfFiles.length;
     let error = "";
@@ -98,6 +178,7 @@ export function createDeliveryAttacheActions(context) {
       state.deliveryAttacheImportState = {
         ...state.deliveryAttacheImportState,
         step: "review",
+        reviewSource: "attache",
         rows: (response.rows || []).map((row) => ({
           ...row,
           selected: Boolean(row.selected && row.importable && !row.is_duplicate),
@@ -123,8 +204,88 @@ export function createDeliveryAttacheActions(context) {
     }
   }
 
+  function updateDeliveryDirectAttacheInvoiceNumber(value) {
+    state.deliveryAttacheImportState = {
+      ...(state.deliveryAttacheImportState || defaultDeliveryAttacheImportState()),
+      directInvoiceNumber: String(value || ""),
+      directLookupError: "",
+    };
+  }
+
+  async function lookupDeliveryDirectAttacheInvoice() {
+    const importState = state.deliveryAttacheImportState
+      || defaultDeliveryAttacheImportState();
+    if (importState.isDirectLookupPending) {
+      return;
+    }
+    const invoiceNumber = String(importState.directInvoiceNumber || "").trim();
+    if (!/^\d{1,20}$/.test(invoiceNumber)) {
+      state.deliveryAttacheImportState = {
+        ...importState,
+        directLookupError: invoiceNumber
+          ? "Invoice number must contain digits only."
+          : "Invoice number is required.",
+      };
+      renderWorkspace();
+      return;
+    }
+
+    const mutationContext = captureMutationContext();
+    const requestVersion = ++context.deliveryAttacheDirectLookupRequestVersion;
+    const isCurrent = () =>
+      isDeliveryMutationCurrent(mutationContext)
+      && state.workspaceRoute === "delivery/task-pool"
+      && state.deliveryAttacheImportState?.isOpen
+      && state.deliveryDocumentImportState?.source === "attache-direct"
+      && requestVersion === context.deliveryAttacheDirectLookupRequestVersion;
+    state.deliveryAttacheImportState = {
+      ...importState,
+      directInvoiceNumber: invoiceNumber,
+      isDirectLookupPending: true,
+      directLookupError: "",
+    };
+    renderWorkspace();
+    try {
+      const response = await api.previewDirectAttacheInvoice(invoiceNumber);
+      if (!isCurrent()) {
+        return;
+      }
+      state.deliveryAttacheImportState = {
+        ...state.deliveryAttacheImportState,
+        step: "review",
+        reviewSource: "attache-direct",
+        rows: (response.rows || []).map((row) => ({
+          ...row,
+          urgency: normalizeDeliveryOrderUrgency(row.urgency),
+          selected: Boolean(row.selected && row.importable && !row.is_duplicate),
+        })),
+        expandedRowIds: {},
+        error: "",
+        success: "",
+        directLookupError: "",
+      };
+    } catch (error) {
+      if (!isCurrent()) {
+        return;
+      }
+      state.deliveryAttacheImportState = {
+        ...state.deliveryAttacheImportState,
+        directLookupError: `Unable to find Attaché invoice. ${error.message}`,
+      };
+    } finally {
+      if (isCurrent()) {
+        state.deliveryAttacheImportState = {
+          ...state.deliveryAttacheImportState,
+          isDirectLookupPending: false,
+        };
+        renderWorkspace();
+      }
+    }
+  }
+
   function backDeliveryAttacheImportToFiles() {
     invalidateDeliveryAttachePreview();
+    invalidateDeliveryAttacheDirectLookup();
     const current = state.deliveryAttacheImportState || {};
     state.deliveryAttacheImportState = {
       ...current,
@@ -198,7 +359,7 @@ export function createDeliveryAttacheActions(context) {
         };
       }),
     };
-    renderWorkspace();
+    renderDeliveryAttacheImportPreservingScroll();
   }
 
   function removeDeliveryAttacheImportProductLine(rowId, lineIndex) {
@@ -217,7 +378,7 @@ export function createDeliveryAttacheActions(context) {
         };
       }),
     };
-    renderWorkspace();
+    renderDeliveryAttacheImportPreservingScroll();
   }
 
   function toggleDeliveryAttacheImportRow(rowId, selected) {
@@ -246,7 +407,7 @@ export function createDeliveryAttacheActions(context) {
       ...current,
       expandedRowIds,
     };
-    renderWorkspace();
+    return state.deliveryAttacheImportState;
   }
 
   function selectAllReadyDeliveryAttacheRows() {
@@ -303,8 +464,11 @@ export function createDeliveryAttacheActions(context) {
         success: "",
       };
       renderWorkspace();
+      const rows = state.deliveryAttacheImportState.rows || [];
       const response = await api.commitDeliveryAttacheInvoices({
-        rows: state.deliveryAttacheImportState.rows || [],
+        rows: importState.reviewSource === "attache-direct"
+          ? rows.map((row) => ({ ...row, urgency: normalizeDeliveryOrderUrgency(row.urgency) }))
+          : rows,
       });
       if (isDeliveryMutationCurrent(context) && state.deliveryAttacheImportState?.isOpen) {
         state.deliveryAttacheImportState = {
@@ -316,6 +480,7 @@ export function createDeliveryAttacheActions(context) {
           success:
             `Imported ${response.imported_count || 0} Delivery Orders. `
             + `${response.skipped_count || 0} rows skipped.`,
+          error: importDuplicateConflictMessage(response),
         };
         await loadDeliveryRoute(context.route);
       }
@@ -333,12 +498,28 @@ export function createDeliveryAttacheActions(context) {
     return Boolean(
       current.isOpen &&
       !current.success &&
-      ((current.files || []).length || (current.rows || []).length),
+      (
+        (current.files || []).length
+        || (current.rows || []).length
+        || String(current.directInvoiceNumber || "").trim()
+      ),
     );
   }
 
   function invalidateDeliveryAttachePreview() {
     context.deliveryAttachePreviewRequestVersion += 1;
+    context.actions.invalidateDeliveryAttacheCurrentFutureRequests?.();
+  }
+
+  function invalidateDeliveryAttacheDirectLookup() {
+    context.deliveryAttacheDirectLookupRequestVersion =
+      Number(context.deliveryAttacheDirectLookupRequestVersion || 0) + 1;
+    if (state.deliveryAttacheImportState?.isDirectLookupPending) {
+      state.deliveryAttacheImportState = {
+        ...state.deliveryAttacheImportState,
+        isDirectLookupPending: false,
+      };
+    }
   }
 
   function defaultDeliveryAttacheImportState() {
@@ -346,9 +527,13 @@ export function createDeliveryAttacheActions(context) {
       isOpen: false,
       isPreviewing: false,
       isCommitting: false,
+      isDirectLookupPending: false,
       step: "files",
+      reviewSource: "attache",
       files: [],
       rows: [],
+      directInvoiceNumber: "",
+      directLookupError: "",
       expandedRowIds: {},
       search: "",
       filter: "ALL",
@@ -366,14 +551,116 @@ export function createDeliveryAttacheActions(context) {
     return type === "application/pdf" || name.endsWith(".pdf");
   }
 
+  function defaultDeliveryDocketImportStateFallback() {
+    return {
+      isPreviewing: false,
+      isCommitting: false,
+      step: "files",
+      files: [],
+      rows: [],
+      expandedRowIds: {},
+      search: "",
+      filter: "ALL",
+      error: "",
+      success: "",
+    };
+  }
+
+  function defaultDeliveryAttacheCurrentFutureImportStateFallback() {
+    return {
+      isLoading: false,
+      isCommitting: false,
+      hasLoaded: false,
+      fromDate: "",
+      rows: [],
+      expandedRowIds: {},
+      search: "",
+      filter: "ALL",
+      error: "",
+      success: "",
+    };
+  }
+
+  async function classifyDeliveryAttacheImportRow(rowId) {
+    const importState = state.deliveryAttacheImportState || {};
+    const row = (importState.rows || []).find((candidate) => candidate.row_id === rowId);
+    if (!row) {
+      return;
+    }
+    const suburb = String(row.suburb || "");
+    const postcode = String(row.postcode || "");
+    const versions = context.deliveryAttacheAreaClassificationVersions;
+    const requestVersion = (versions[rowId] || 0) + 1;
+    versions[rowId] = requestVersion;
+    const mutationContext = captureMutationContext();
+    const isCurrent = () => {
+      const latest = (state.deliveryAttacheImportState?.rows || []).find(
+        (candidate) => candidate.row_id === rowId,
+      );
+      return isDeliveryMutationCurrent(mutationContext)
+        && state.workspaceRoute === "delivery/task-pool"
+        && state.deliveryAttacheImportState?.isOpen
+        && ["attache", "attache-direct"].includes(
+          state.deliveryDocumentImportState?.source,
+        )
+        && versions[rowId] === requestVersion
+        && String(latest?.suburb || "") === suburb
+        && String(latest?.postcode || "") === postcode;
+    };
+    try {
+      const classification = suburb.trim()
+        ? await api.classifyDeliveryArea(suburb, postcode)
+        : {
+            known: false,
+            auto_delivery_region: null,
+            auto_delivery_area: null,
+            delivery_area: null,
+          };
+      if (!isCurrent()) {
+        return;
+      }
+      state.deliveryAttacheImportState = {
+        ...state.deliveryAttacheImportState,
+        rows: state.deliveryAttacheImportState.rows.map((candidate) =>
+          candidate.row_id === rowId
+            ? applyDeliveryAreaClassification(candidate, classification)
+            : candidate,
+        ),
+        error: "",
+      };
+    } catch (error) {
+      if (!isCurrent()) {
+        return;
+      }
+      state.deliveryAttacheImportState = {
+        ...state.deliveryAttacheImportState,
+        error: `Unable to classify Delivery Area. ${error.message}`,
+      };
+    }
+    renderDeliveryAttacheImportPreservingScroll();
+  }
+
+  function renderDeliveryAttacheImportPreservingScroll() {
+    const snapshot = typeof document === "undefined"
+      ? null
+      : captureElementScroll(".workspace-modal-body");
+    renderWorkspace();
+    restoreElementScroll(snapshot);
+  }
+
   return {
     openDeliveryAttacheImport,
     closeDeliveryAttacheImport,
+    chooseDeliveryImportSource,
+    backDeliveryImportToSources,
     updateDeliveryAttacheImportFiles,
     removeDeliveryAttacheImportFile,
     previewDeliveryAttacheImport,
+    updateDeliveryDirectAttacheInvoiceNumber,
+    lookupDeliveryDirectAttacheInvoice,
     backDeliveryAttacheImportToFiles,
     updateDeliveryAttacheImportRow,
+    classifyDeliveryAttacheImportRow,
     updateDeliveryAttacheImportProductLine,
     addDeliveryAttacheImportProductLine,
     removeDeliveryAttacheImportProductLine,
@@ -386,6 +673,7 @@ export function createDeliveryAttacheActions(context) {
     commitDeliveryAttacheImport,
     hasDeliveryAttacheDraft,
     invalidateDeliveryAttachePreview,
+    invalidateDeliveryAttacheDirectLookup,
     defaultDeliveryAttacheImportState,
     isPdfFile,
   };

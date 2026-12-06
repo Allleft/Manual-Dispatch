@@ -8,11 +8,13 @@ from backend.schemas import (
     CreateDriverRequest,
     CreateOrderRequest,
     CreateVehicleRequest,
+    DeliveryAreaClassificationRequest,
     DeliveryWorkspaceAssignOrderRequest,
     DeliveryWorkspaceUnassignOrderRequest,
     DeliveryWorkspaceVehicleAssignmentRequest,
     DeliveryWorkspaceVehicleClearRequest,
     UpdateDriverRequest,
+    UpdateDeliveryOrderAreaRequest,
     UpdateOrderRequest,
     UpdateVehicleRequest,
     to_dict,
@@ -31,6 +33,13 @@ def create_delivery_router(
     router: APIRouter = None,
 ) -> APIRouter:
     router = router or APIRouter()
+
+    @router.get("/delivery/orders/lookup")
+    def lookup_delivery_orders_by_invoice(invoice_number: str = ""):
+        try:
+            return to_dict(get_service().lookup_delivery_orders_by_invoice(invoice_number))
+        except ValueError as error:
+            raise to_http_exception(error) from error
 
     @router.get("/delivery/board")
     def get_delivery_workspace_board(dispatch_date: str):
@@ -59,6 +68,24 @@ def create_delivery_router(
     def get_delivery_specifications():
         service = get_service()
         return to_dict(service.get_delivery_specifications())
+
+    @router.post("/delivery/area-classification")
+    def classify_delivery_area(request: DeliveryAreaClassificationRequest):
+        service = get_service()
+        try:
+            classification = service.classify_delivery_area(request)
+            return {
+                "normalized_suburb": classification.normalized_suburb,
+                "postcode": classification.postcode,
+                "auto_delivery_region": classification.region,
+                "auto_delivery_area": classification.auto_delivery_area,
+                "delivery_area_override": None,
+                "delivery_area": classification.auto_delivery_area,
+                "delivery_area_source": "AUTO",
+                "known": classification.known,
+            }
+        except ValueError as error:
+            raise to_http_exception(error) from error
 
     @router.post("/delivery/drivers")
     def create_delivery_driver(request: CreateDriverRequest):
@@ -136,6 +163,13 @@ def create_delivery_router(
         except ValueError as error:
             raise to_http_exception(error) from error
 
+    @router.get("/delivery/orders/{order_id}/cancellation-eligibility")
+    def get_delivery_order_cancellation_eligibility(order_id: str):
+        try:
+            return get_service().get_delivery_order_cancellation_eligibility(order_id)
+        except ValueError as error:
+            raise to_http_exception(error) from error
+
     @router.post("/delivery/orders/{order_id}/cancel")
     def cancel_delivery_order(order_id: str, http_request: Request = None):
         service = get_service()
@@ -144,6 +178,22 @@ def create_delivery_router(
                 service,
                 http_request,
                 lambda: to_dict(service.cancel_delivery_order(order_id)),
+            )
+        except ValueError as error:
+            raise to_http_exception(error) from error
+
+    @router.patch("/delivery/orders/{order_id}/delivery-area")
+    def update_delivery_order_area(
+        order_id: str,
+        request: UpdateDeliveryOrderAreaRequest,
+        http_request: Request = None,
+    ):
+        service = get_service()
+        try:
+            return with_logbook_actor(
+                service,
+                http_request,
+                lambda: to_dict(service.update_delivery_order_area(order_id, request)),
             )
         except ValueError as error:
             raise to_http_exception(error) from error
@@ -203,6 +253,7 @@ def create_delivery_router(
                 delivery_date=payload.get("delivery_date"),
                 driver_id=payload.get("driver_id"),
                 vehicle_id=payload.get("vehicle_id"),
+                trip_no=payload.get("trip_no"),
             )
             return with_logbook_actor(
                 service,
@@ -224,6 +275,7 @@ def create_delivery_router(
                 dispatch_date=payload.get("dispatch_date"),
                 delivery_date=payload.get("delivery_date"),
                 driver_id=payload.get("driver_id"),
+                trip_no=payload.get("trip_no"),
             )
             return with_logbook_actor(
                 service,

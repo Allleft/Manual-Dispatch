@@ -1,4 +1,20 @@
+import { updateDeliveryTaskPoolFilteredContent } from "../../render/delivery/delivery-task-pool-renderer.js";
+import {
+  captureElementScroll,
+  captureWindowScroll,
+  restoreElementScroll,
+  restoreWindowScroll,
+} from "../../utils/scroll-utils.js";
+
 let deliveryProductLineDraftSequence = 0;
+const VALID_DELIVERY_AREAS = new Set(["LOCAL", "SOUTHEAST"]);
+const DELIVERY_AREA_FIELDS = [
+  "auto_delivery_region",
+  "auto_delivery_area",
+  "delivery_area_override",
+  "delivery_area",
+  "delivery_area_source",
+];
 
 function nextDeliveryProductLineDraftId() {
   deliveryProductLineDraftSequence += 1;
@@ -23,12 +39,25 @@ export function createDeliveryTaskPoolActions(context) {
   const dispatchMetadataForContext = (...args) => context.actions.dispatchMetadataForContext(...args);
   const isDeliveryMutationCurrent = (...args) => context.actions.isDeliveryMutationCurrent(...args);
   const defaultDeliveryAttacheImportState = (...args) => context.actions.defaultDeliveryAttacheImportState(...args);
+  const defaultDeliveryAttacheCurrentFutureImportState = (...args) =>
+    context.actions.defaultDeliveryAttacheCurrentFutureImportState(...args);
 
   function updateDeliveryTaskPoolFilter(field, value) {
     state.deliveryTaskPoolFilters = {
       ...(state.deliveryTaskPoolFilters || {}),
       [field]: value,
     };
+    if (field === "search") {
+      const scrollSnapshot = captureWindowScroll();
+      if (updateDeliveryTaskPoolFilteredContent(
+        currentDeliveryBoard(),
+        state,
+        context.actions,
+      )) {
+        restoreWindowScroll(scrollSnapshot);
+        return;
+      }
+    }
     renderWorkspace();
   }
 
@@ -47,6 +76,37 @@ export function createDeliveryTaskPoolActions(context) {
     state.deliveryOrderFormMode = "";
     state.deliveryOrderForm = {};
     state.deliveryOrderModalError = "";
+    const request = { orderId, pending: !readOnly, can_cancel: false };
+    state.deliveryOrderCancellation = request;
+    renderWorkspace();
+    if (!readOnly) {
+      return loadDeliveryOrderCancellation(orderId, request);
+    }
+  }
+
+  async function loadDeliveryOrderCancellation(orderId, request) {
+    const authVersion = state.authSessionVersion;
+    const route = state.workspaceRoute;
+    const isCurrent = () => state.isLoggedIn
+      && state.authSessionVersion === authVersion
+      && state.workspaceRoute === route
+      && state.deliveryOrderDetailId === orderId
+      && state.deliveryOrderCancellation === request
+      && !state.deliveryOrderDetailReadOnly;
+    try {
+      const result = await api.getDeliveryOrderCancellationEligibility(orderId);
+      if (!isCurrent()) return;
+      if (result?.order_id !== orderId || typeof result.can_cancel !== "boolean") {
+        throw new Error("Invalid cancellation eligibility response.");
+      }
+      state.deliveryOrderCancellation = { ...result, orderId, pending: false };
+    } catch (error) {
+      if (!isCurrent()) return;
+      state.deliveryOrderCancellation = {
+        orderId, pending: false, can_cancel: false,
+        error: `Unable to verify cancellation eligibility. ${error.message}`,
+      };
+    }
     renderWorkspace();
   }
 
@@ -59,6 +119,7 @@ export function createDeliveryTaskPoolActions(context) {
       : "";
     state.deliveryOrderDetailId = "";
     state.deliveryOrderDetailReadOnly = false;
+    state.deliveryOrderCancellation = null;
     state.deliveryOrderFormMode = "";
     state.deliveryOrderForm = {};
     state.deliveryOrderModalError = "";
@@ -105,6 +166,76 @@ export function createDeliveryTaskPoolActions(context) {
       ...(state.deliveryOrderForm || {}),
       [field]: value,
     };
+    if (field === "suburb" || field === "postcode") {
+      state.deliveryOrderForm = {
+        ...state.deliveryOrderForm,
+        delivery_area_selection: "",
+        delivery_area_known: null,
+        delivery_area_classification_pending: true,
+        delivery_area_classification_error: "",
+      };
+    } else if (field === "delivery_area_selection") {
+      renderWorkspacePreservingModalScroll();
+    }
+  }
+
+  async function classifyDeliveryOrderForm() {
+    const current = state.deliveryOrderForm || {};
+    const suburb = String(current.suburb || "");
+    const postcode = String(current.postcode || "");
+    const requestVersion = ++context.deliveryOrderAreaClassificationVersion;
+    if (!suburb.trim()) {
+      state.deliveryOrderForm = {
+        ...current,
+        auto_delivery_region: null,
+        auto_delivery_area: null,
+        delivery_area_override: null,
+        delivery_area: null,
+        delivery_area_source: "AUTO",
+        delivery_area_known: false,
+        delivery_area_classification_pending: false,
+        delivery_area_classification_error: "",
+      };
+      renderWorkspacePreservingModalScroll();
+      return;
+    }
+    try {
+      const classification = await api.classifyDeliveryArea(suburb, postcode);
+      const latest = state.deliveryOrderForm || {};
+      if (
+        requestVersion !== context.deliveryOrderAreaClassificationVersion
+        || String(latest.suburb || "") !== suburb
+        || String(latest.postcode || "") !== postcode
+      ) {
+        return;
+      }
+      state.deliveryOrderForm = {
+        ...latest,
+        auto_delivery_region: classification.auto_delivery_region ?? null,
+        auto_delivery_area: classification.auto_delivery_area ?? null,
+        delivery_area_override: null,
+        delivery_area: classification.delivery_area ?? null,
+        delivery_area_source: "AUTO",
+        delivery_area_known: Boolean(classification.known),
+        delivery_area_selection: classification.known
+          ? ""
+          : latest.delivery_area_selection || "",
+        delivery_area_classification_pending: false,
+        delivery_area_classification_error: "",
+      };
+    } catch (error) {
+      if (requestVersion !== context.deliveryOrderAreaClassificationVersion) {
+        return;
+      }
+      state.deliveryOrderForm = {
+        ...(state.deliveryOrderForm || {}),
+        delivery_area_known: null,
+        delivery_area_classification_pending: false,
+        delivery_area_classification_error:
+          `Unable to classify Delivery Area. ${error.message}`,
+      };
+    }
+    renderWorkspacePreservingModalScroll();
   }
 
   function addDeliveryOrderProductLine() {
@@ -123,7 +254,7 @@ export function createDeliveryTaskPoolActions(context) {
         },
       ],
     };
-    renderWorkspace();
+    return state.deliveryOrderForm;
   }
 
   function updateDeliveryOrderProductLine(lineId, field, value) {
@@ -149,6 +280,7 @@ export function createDeliveryTaskPoolActions(context) {
       ...(state.deliveryOrderForm || {}),
       product_lines: lines,
     };
+    return state.deliveryOrderForm;
   }
 
   function removeDeliveryOrderProductLine(lineId) {
@@ -158,16 +290,35 @@ export function createDeliveryTaskPoolActions(context) {
         (line) => line._draft_id !== lineId,
       ),
     };
-    renderWorkspace();
+    return state.deliveryOrderForm;
   }
 
   async function saveDeliveryOrderForm() {
     const mode = state.deliveryOrderFormMode;
     const orderId = state.deliveryOrderDetailId;
-    const payload = deliveryOrderPayload(state.deliveryOrderForm || {});
+    const form = state.deliveryOrderForm || {};
+    if (form.delivery_area_classification_pending) {
+      state.deliveryOrderModalError = "Wait for Delivery Area classification to finish.";
+      renderWorkspacePreservingModalScroll();
+      return;
+    }
+    if (form.delivery_area_classification_error) {
+      state.deliveryOrderModalError = form.delivery_area_classification_error;
+      renderWorkspacePreservingModalScroll();
+      return;
+    }
+    if (mode === "add" && form.delivery_area_known === false && !form.delivery_area_selection) {
+      state.deliveryOrderModalError =
+        "Delivery Area could not be determined. Choose South East or Local before creating the Order.";
+      renderWorkspacePreservingModalScroll();
+      return;
+    }
+    const payload = deliveryOrderPayload(form, { includeDeliveryArea: mode === "add" });
     const actionKey = mode === "edit"
       ? `delivery-order-edit:${orderId}`
       : "delivery-order-add";
+    const editScrollSnapshot = mode === "edit" ? captureWindowScroll() : null;
+    let shouldRestoreEditScroll = false;
     await runDeliveryAction(actionKey, async (context) => {
       if (mode === "edit") {
         await api.updateDeliveryOrder(orderId, payload);
@@ -181,10 +332,14 @@ export function createDeliveryTaskPoolActions(context) {
         state.deliveryOrderForm = {};
         state.deliveryOrderModalError = "";
         await loadDeliveryRoute(context.route);
+        shouldRestoreEditScroll = mode === "edit";
       }
     }, (error) => {
       state.deliveryOrderModalError = `Unable to save Delivery Order. ${error.message}`;
-    });
+    }, { preserveScroll: mode === "edit" });
+    if (shouldRestoreEditScroll) {
+      restoreWindowScroll(editScrollSnapshot);
+    }
   }
 
   async function cancelActiveDeliveryOrder(orderId) {
@@ -312,6 +467,90 @@ export function createDeliveryTaskPoolActions(context) {
     );
   }
 
+  async function moveDeliveryOrderToArea(orderId, targetArea) {
+    const normalizedTarget = String(targetArea || "").trim().toUpperCase();
+    if (!VALID_DELIVERY_AREAS.has(normalizedTarget)) {
+      return;
+    }
+    const order = findDeliveryOrder(orderId);
+    if (!order || order.delivery_area === normalizedTarget) {
+      return;
+    }
+    await persistDeliveryOrderArea(order, normalizedTarget, {
+      failureMessage:
+        `Unable to move Delivery Order to ${formatDeliveryAreaLabel(normalizedTarget)}. `
+        + "The previous area has been restored.",
+    });
+  }
+
+  async function resetDeliveryOrderArea(orderId) {
+    const order = findDeliveryOrder(orderId);
+    if (!order || !order.delivery_area_override) {
+      return;
+    }
+    await persistDeliveryOrderArea(order, null, {
+      failureMessage:
+        "Unable to reset Delivery Order to automatic classification. "
+        + "The previous area has been restored.",
+    });
+  }
+
+  async function persistDeliveryOrderArea(order, targetArea, { failureMessage }) {
+    const orderId = order.order_id;
+    const previous = Object.fromEntries(
+      DELIVERY_AREA_FIELDS.map((field) => [field, order[field] ?? null]),
+    );
+    const version = (context.deliveryAreaMutationVersions[orderId] || 0) + 1;
+    context.deliveryAreaMutationVersions[orderId] = version;
+    if (targetArea === null) {
+      order.delivery_area_override = null;
+      order.delivery_area = order.auto_delivery_area ?? null;
+      order.delivery_area_source = "AUTO";
+    } else {
+      order.delivery_area_override = targetArea;
+      order.delivery_area = targetArea;
+      order.delivery_area_source = "MANUAL";
+    }
+    await runDeliveryAction(`delivery-area:${orderId}`, async (mutationContext) => {
+      try {
+        const updated = await api.updateDeliveryOrderArea(orderId, targetArea);
+        if (
+          !isDeliveryMutationCurrent(mutationContext)
+          || context.deliveryAreaMutationVersions[orderId] !== version
+        ) {
+          return;
+        }
+        DELIVERY_AREA_FIELDS.forEach((field) => {
+          if (Object.prototype.hasOwnProperty.call(updated || {}, field)) {
+            order[field] = updated[field];
+          }
+        });
+      } catch (error) {
+        if (
+          isDeliveryMutationCurrent(mutationContext)
+          && context.deliveryAreaMutationVersions[orderId] === version
+        ) {
+          Object.assign(order, previous);
+          renderDeliveryWorkspacePreservingScroll();
+        }
+        throw error;
+      }
+    }, () => {
+      if (context.deliveryAreaMutationVersions[orderId] !== version) {
+        return;
+      }
+      state.deliveryActionError = failureMessage;
+    }, { preserveScroll: true });
+  }
+
+  function renderWorkspacePreservingModalScroll() {
+    const snapshot = typeof document === "undefined"
+      ? null
+      : captureElementScroll(".workspace-modal-body");
+    renderWorkspace();
+    restoreElementScroll(snapshot);
+  }
+
   function pruneDeliveryDrafts() {
     const orderIds = new Set((state.deliveryBoard?.orders || []).map((order) => order.order_id));
     state.deliveryAssignmentDrafts = Object.fromEntries(
@@ -330,6 +569,8 @@ export function createDeliveryTaskPoolActions(context) {
     state.deliveryOrderFormMode = "";
     state.deliveryOrderModalError = "";
     state.deliveryAttacheImportState = defaultDeliveryAttacheImportState();
+    state.deliveryAttacheCurrentFutureImportState =
+      defaultDeliveryAttacheCurrentFutureImportState();
     state.deliverySpecificationModalOpen = false;
     state.deliveryDriverForm = null;
     state.deliveryDriverEditingId = "";
@@ -366,6 +607,7 @@ export function createDeliveryTaskPoolActions(context) {
   function defaultDeliveryOrderForm(order = {}) {
     return {
       invoice_number: order.invoice_number || "",
+      invoice_date: order.invoice_date || "",
       order_no: order.order_no || "",
       company_name: order.company_name || "",
       phone: order.phone || "",
@@ -382,6 +624,15 @@ export function createDeliveryTaskPoolActions(context) {
       loose_bags_quantity: String(order.loose_bags_quantity ?? 0),
       carton_quantity: String(order.carton_quantity ?? 0),
       note: order.note || "",
+      auto_delivery_region: order.auto_delivery_region ?? null,
+      auto_delivery_area: order.auto_delivery_area ?? null,
+      delivery_area_override: order.delivery_area_override ?? null,
+      delivery_area: order.delivery_area ?? null,
+      delivery_area_source: order.delivery_area_source || "AUTO",
+      delivery_area_known: order.order_id ? Boolean(order.auto_delivery_area) : null,
+      delivery_area_selection: "",
+      delivery_area_classification_pending: false,
+      delivery_area_classification_error: "",
       product_lines: (order.product_lines || []).map((line) => ({
         _draft_id: nextDeliveryProductLineDraftId(),
         product_code: line.product_code || "",
@@ -398,9 +649,10 @@ export function createDeliveryTaskPoolActions(context) {
     return defaultDeliveryOrderForm(order);
   }
 
-  function deliveryOrderPayload(form) {
-    return {
+  function deliveryOrderPayload(form, { includeDeliveryArea = false } = {}) {
+    const payload = {
       invoice_number: form.invoice_number || null,
+      invoice_date: form.invoice_date || null,
       order_no: form.order_no || null,
       company_name: form.company_name || "",
       phone: form.phone || null,
@@ -430,6 +682,14 @@ export function createDeliveryTaskPoolActions(context) {
         package_unit: line.package_unit || null,
       })),
     };
+    if (includeDeliveryArea) {
+      payload.delivery_area = form.delivery_area_selection || null;
+    }
+    return payload;
+  }
+
+  function formatDeliveryAreaLabel(area) {
+    return area === "SOUTHEAST" ? "South East" : "Local";
   }
 
   return {
@@ -441,6 +701,7 @@ export function createDeliveryTaskPoolActions(context) {
     startEditDeliveryOrder,
     cancelDeliveryOrderEdit,
     updateDeliveryOrderForm,
+    classifyDeliveryOrderForm,
     addDeliveryOrderProductLine,
     updateDeliveryOrderProductLine,
     removeDeliveryOrderProductLine,
@@ -450,6 +711,8 @@ export function createDeliveryTaskPoolActions(context) {
     applyDeliveryOrderAssignment,
     moveDeliveryOrderToTrip,
     unassignDeliveryOrder,
+    moveDeliveryOrderToArea,
+    resetDeliveryOrderArea,
     getDeliveryAssignmentDraft,
     findDeliveryAssignment,
     findDeliveryOrder,

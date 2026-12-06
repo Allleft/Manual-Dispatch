@@ -1,9 +1,11 @@
+import { deliveryVehicleKey, getDeliveryTripVehicleAssignment } from "../../utils/delivery-vehicle-utils.js";
+
 import { createIcon } from "../../utils/icon-utils.js";
 
 import {
   formatOptional,
   formatOrderLoadQuantity,
-  formatProductDetailLine,
+  formatDeliveryProductDetailLine as formatProductDetailLine,
 } from "../../utils/format-utils.js";
 
 export function ordersForDeliveryDate(board, deliveryDate) {
@@ -23,27 +25,30 @@ export function assignedOrdersForDriver(board, deliveryDate, driverId) {
       if (tripCompare) {
         return tripCompare;
       }
+      const palletCompare = Number(Number(right.order.pallet_quantity) > 0)
+        - Number(Number(left.order.pallet_quantity) > 0);
+      if (palletCompare) {
+        return palletCompare;
+      }
       return formatOptional(left.order.invoice_number, left.order.order_id).localeCompare(
         formatOptional(right.order.invoice_number, right.order.order_id),
       );
     });
 }
 
-export function findRunSheetForDriver(runSheets, deliveryDate, driverId) {
+export function findRunSheetForDriverTrip(runSheets, deliveryDate, driverId, tripNo) {
+  deliveryVehicleKey(deliveryDate, driverId, tripNo);
   return (runSheets || []).find(
     (runSheet) =>
       runSheet.delivery_date === deliveryDate &&
       runSheet.driver_id === driverId &&
+      (runSheet.trip_no == null || runSheet.trip_no === tripNo) &&
       ["GENERATED", "SAVED"].includes(runSheet.status),
   );
 }
 
-export function findVehicleAssignment(board, deliveryDate, driverId) {
-  return (board.driver_vehicle_assignments || []).find(
-    (assignment) =>
-      assignment.delivery_date === deliveryDate &&
-      assignment.driver_id === driverId,
-  );
+export function findVehicleAssignment(board, deliveryDate, driverId, tripNo) {
+  return getDeliveryTripVehicleAssignment(board, deliveryDate, driverId, tripNo);
 }
 
 export function assignmentMap(board) {
@@ -85,7 +90,12 @@ export function createSelect(labelText, value, options, onChange) {
   return label;
 }
 
-export function createBoundInput(labelText, value, onInput, { type = "text" } = {}) {
+export function createBoundInput(
+  labelText,
+  value,
+  onInput,
+  { type = "text", onChange = null } = {},
+) {
   const label = document.createElement("label");
   label.className = "workspace-field";
   const text = document.createElement("span");
@@ -97,6 +107,9 @@ export function createBoundInput(labelText, value, onInput, { type = "text" } = 
   }
   input.value = value ?? "";
   input.addEventListener("input", () => onInput(input.value));
+  if (typeof onChange === "function") {
+    input.addEventListener("change", () => onChange(input.value));
+  }
   label.append(text, input);
   return label;
 }
@@ -335,7 +348,12 @@ export function createTableHeader(labels) {
   return thead;
 }
 
-export function createInlineInput(value, onInput, type = "text") {
+export function createInlineInput(
+  value,
+  onInput,
+  type = "text",
+  { onChange = null } = {},
+) {
   const input = document.createElement("input");
   input.type = type;
   if (type === "number") {
@@ -343,6 +361,9 @@ export function createInlineInput(value, onInput, type = "text") {
   }
   input.value = value ?? "";
   input.addEventListener("input", () => onInput(input.value));
+  if (typeof onChange === "function") {
+    input.addEventListener("change", () => onChange(input.value));
+  }
   return input;
 }
 

@@ -1,10 +1,17 @@
 from dataclasses import replace
-from datetime import timedelta
+from decimal import Decimal, InvalidOperation
 from hashlib import sha1
 from io import BytesIO
 import re
 
 from backend.schemas import AttacheInvoicePdfPreviewItem
+from backend.services.manual_dispatch.attache_carton_packaging import (
+    is_1_5kg_bag_package, normalize_attache_carton_packages,
+)
+from backend.services.manual_dispatch.delivery_import_date import (
+    current_melbourne_business_date,
+    next_delivery_business_date,
+)
 from backend.services.manual_dispatch.normalization import clean_optional_text
 
 
@@ -23,7 +30,7 @@ ACCOUNTING_NOISE_PATTERNS = (
 
 CHARGE_CODES = {"DEL", "DELIVERY", "FREIGHT", "FUEL", "LEVY", "SURCHARGE"}
 PACKAGING_CODE_PATTERN = re.compile(r"^BAG\d+(?:\.\d+)?$", re.IGNORECASE)
-PRODUCT_CODE_PATTERN = re.compile(r"^[A-Z][A-Z0-9.#/-]{0,39}$", re.IGNORECASE)
+PRODUCT_CODE_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9.#/-]{0,39}$", re.IGNORECASE)
 PRODUCT_UNITS = {
     "BAG",
     "BAGS",
@@ -33,6 +40,8 @@ PRODUCT_UNITS = {
     "CARTON",
     "CARTONS",
     "EA",
+    "EAC",
+    "EACH",
     "KG",
     "KGS",
     "PACK",
@@ -61,9 +70,12 @@ STOP_BLOCK_MARKERS = (
     "Phone:",
     "Price Per Net",
     "Tax Invoice",
-    "Total",
     "UNIT ",
     "web:",
+)
+TOTAL_STOP_PATTERN = re.compile(
+    r"^TOTAL(?:\s*:?\s*$|\s+(?:INVOICE|NET\s+AMOUNT|GST|AMOUNT)\b)",
+    re.IGNORECASE,
 )
 SUPPLIER_ISSUER_MARKERS = (
     "B S L WIPERS",
@@ -91,10 +103,15 @@ LINE_ITEM_FOOTER_PATTERN = re.compile(
 )
 
 
-def parse_attache_invoice_pdf_bytes(pdf_bytes, source_filename="invoice.pdf"):
+def parse_attache_invoice_pdf_bytes(
+    pdf_bytes,
+    source_filename="invoice.pdf",
+    import_date=None,
+):
     return parse_attache_invoice_text(
         extract_pdf_text(pdf_bytes),
         source_filename=source_filename,
+        import_date=import_date,
     )
 
 
@@ -116,7 +133,7 @@ def extract_pdf_text(pdf_bytes):
     return text
 
 
-def parse_attache_invoice_text(text, source_filename="invoice.txt"):
+def parse_attache_invoice_text(text, source_filename="invoice.txt", import_date=None):
     lines = _normalize_lines(text)
     full_text = "\n".join(lines)
     invoice_number = _find_regex(
@@ -129,9 +146,7 @@ def parse_attache_invoice_text(text, source_filename="invoice.txt"):
             r"(?:Invoice Date|Date)\s*[:#]?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2})",
         )
     )
-    delivery_date = _parse_delivery_date(full_text)
-    if not delivery_date and invoice_date:
-        delivery_date = (invoice_date + timedelta(days=1)).isoformat()
+    delivery_date = next_delivery_business_date(import_date).isoformat()
 
     time_instruction, start_time, end_time = _parse_time_instruction(full_text)
     customer_code = _parse_customer_code(lines)
@@ -156,7 +171,7 @@ def parse_attache_invoice_text(text, source_filename="invoice.txt"):
         order_no=order_no,
         time_instruction=time_instruction,
     )
-    warnings = _build_warnings(
+    warnings = build_attache_preview_warnings(
         invoice_number=invoice_number,
         company_name=company_name,
         delivery_date=delivery_date,
@@ -165,7 +180,7 @@ def parse_attache_invoice_text(text, source_filename="invoice.txt"):
     )
 
     return AttacheInvoicePdfPreviewItem(
-        row_id=_row_id(source_filename, invoice_number),
+        row_id=attache_preview_row_id(source_filename, invoice_number),
         source_filename=source_filename,
         invoice_number=invoice_number,
         invoice_date=invoice_date.isoformat() if invoice_date else None,
@@ -193,16 +208,36 @@ def parse_attache_invoice_text(text, source_filename="invoice.txt"):
     )
 
 
-def with_duplicate_warning(item):
+def with_duplicate_warning(item, reason="Duplicate invoice number already exists."):
     warnings = list(item.warnings)
-    if "Duplicate invoice number already exists." not in warnings:
-        warnings.append("Duplicate invoice number already exists.")
+    if reason not in warnings:
+        warnings.append(reason)
     return replace(
         item,
         warnings=warnings,
         is_duplicate=True,
         importable=False,
         selected=False,
+    )
+
+
+def attache_preview_row_id(source_name, invoice_number):
+    return _row_id(source_name, invoice_number)
+
+
+def build_attache_preview_warnings(
+    invoice_number,
+    company_name,
+    delivery_date,
+    suburb,
+    product_result,
+):
+    return _build_warnings(
+        invoice_number,
+        company_name,
+        delivery_date,
+        suburb,
+        product_result,
     )
 
 
@@ -311,12 +346,15 @@ def _parse_customer_profile(lines):
     invoice_profile = _profile_from_address_block(invoice_block)
     delivery_profile = _profile_from_address_block(delivery_block)
 
-    profile = invoice_profile
-    if _is_valid_delivery_profile(delivery_profile):
-        profile = delivery_profile
-
     matching_invoice_postcode = None
-    if profile is delivery_profile and _profiles_match(delivery_profile, invoice_profile):
+    uses_invoice_address_fallback = not (
+        delivery_profile.get("delivery_address")
+        and delivery_profile.get("suburb")
+    )
+    if uses_invoice_address_fallback or _profiles_match(
+        delivery_profile,
+        invoice_profile,
+    ):
         matching_invoice_postcode = invoice_profile.get("postcode")
 
     phone = (
@@ -325,15 +363,24 @@ def _parse_customer_profile(lines):
         or _find_phone(tax_window)
     )
     postcode = (
-        profile.get("postcode")
+        delivery_profile.get("postcode")
         or matching_invoice_postcode
         or _find_postcode(delivery_context)
         or _find_postcode(tax_window)
     )
     return {
-        "company_name": profile.get("company_name"),
-        "delivery_address": profile.get("delivery_address"),
-        "suburb": profile.get("suburb"),
+        "company_name": (
+            invoice_profile.get("company_name")
+            or delivery_profile.get("company_name")
+        ),
+        "delivery_address": (
+            delivery_profile.get("delivery_address")
+            or invoice_profile.get("delivery_address")
+        ),
+        "suburb": (
+            delivery_profile.get("suburb")
+            or invoice_profile.get("suburb")
+        ),
         "postcode": postcode,
         "phone": phone,
     }
@@ -385,9 +432,12 @@ def _collect_tax_invoice_window(lines):
 
 
 def _is_stop_marker(line):
-    upper = str(line or "").upper()
-    if upper.startswith("UNIT ") and _is_unit_street_address(line):
+    text = str(line or "").strip()
+    upper = text.upper()
+    if upper.startswith("UNIT ") and _is_unit_street_address(text):
         return False
+    if TOTAL_STOP_PATTERN.match(text):
+        return True
     return any(upper.startswith(marker.upper()) for marker in STOP_BLOCK_MARKERS)
 
 
@@ -398,13 +448,6 @@ def _is_unit_street_address(line):
             str(line or "").strip(),
             re.IGNORECASE,
         )
-    )
-
-
-def _is_valid_delivery_profile(profile):
-    return all(
-        profile.get(field)
-        for field in ("company_name", "delivery_address", "suburb")
     )
 
 
@@ -424,15 +467,31 @@ def _normalize_profile_value(value):
 
 
 def _profile_from_address_block(block):
-    content = [
-        line
-        for line in block
-        if line
-        and not _parse_time_instruction(line)[0]
-        and not _find_phone([line])
-        and not _is_operational_instruction(line)
-        and not _is_supplier_or_issuer_line(line)
-    ]
+    content = []
+    metadata_value_may_follow = False
+    for line in block:
+        text = str(line or "").strip()
+        if not text:
+            continue
+        if re.match(
+            r"^(?:ORDER\s+(?:NO|NUMBER)|PO\s+(?:NO|NUMBER)|PURCHASE\s+ORDER)\s*:?#?\s*$",
+            text,
+            re.IGNORECASE,
+        ):
+            metadata_value_may_follow = True
+            continue
+        if metadata_value_may_follow:
+            metadata_value_may_follow = False
+            if re.fullmatch(r"[A-Z0-9./-]+", text, re.IGNORECASE):
+                continue
+        if (
+            _parse_time_instruction(text)[0]
+            or _find_phone([text])
+            or _is_operational_instruction(text)
+            or _is_supplier_or_issuer_line(text)
+        ):
+            continue
+        content.append(text)
     if not content:
         return {}
 
@@ -644,6 +703,10 @@ def _split_address(value):
 
 
 def _parse_product_lines(lines):
+    return normalize_attache_classified_rows(_line_item_rows(lines))
+
+
+def normalize_attache_classified_rows(classified_rows):
     products = []
     warnings = []
     pallet_quantity = 0
@@ -651,21 +714,57 @@ def _parse_product_lines(lines):
     explicit_loose_bags = 0
     packaging_bags = 0
     preceding_product = None
+    pending_packet = None
+    companion_counts = {}
+    carton_rows = 0
+    source_requires_review = False
 
-    for line, classification in _line_item_rows(lines):
+    for line, classification in classified_rows:
         category = classification["category"]
+        if pending_packet is not None and category != "PACKET_SUMMARY":
+            _apply_packet_packaging(pending_packet, None, warnings)
+            pending_packet = None
         if category == "PRODUCT":
             preceding_product = classification["product"]
             products.append(preceding_product)
+            if str(preceding_product.get("package_unit") or "").upper() == "BAG":
+                packaging_bags += int(preceding_product.get("package_quantity") or 0)
             continue
         if category == "PACKAGING":
+            packaging_bags += classification["quantity"]
             if preceding_product is not None:
+                if (str(preceding_product.get("package_unit") or "").upper() == "BAG"
+                        and is_1_5kg_bag_package(classification["unit"])):
+                    packaging_bags -= int(preceding_product.get("package_quantity") or 0)
+                index = len(products) - 1
+                companion_counts[index] = companion_counts.get(index, 0) + 1
                 preceding_product["package_quantity"] = classification["quantity"]
                 preceding_product["package_unit"] = classification["unit"]
-                packaging_bags += classification["quantity"]
             else:
+                source_requires_review = True
                 warnings.append(_unknown_row_warning(line))
             preceding_product = None
+            continue
+        if category == "PACKET_DESCRIPTOR":
+            if preceding_product is None:
+                warnings.append(_unknown_row_warning(line))
+            else:
+                pending_packet = {
+                    "product": preceding_product,
+                    **classification,
+                }
+            preceding_product = None
+            continue
+        if category == "PACKET_SUMMARY":
+            if pending_packet is None:
+                warnings.append(_unknown_row_warning(line))
+            else:
+                _apply_packet_packaging(
+                    pending_packet,
+                    classification["quantity"],
+                    warnings,
+                )
+                pending_packet = None
             continue
         preceding_product = None
         if category == "LOAD":
@@ -674,15 +773,27 @@ def _parse_product_lines(lines):
                 pallet_quantity += classification["quantity"]
             elif load_kind == "CARTON":
                 carton_quantity += classification["quantity"]
+                carton_rows += 1
             elif load_kind == "LOOSE_BAG":
                 explicit_loose_bags += classification["quantity"]
             continue
         if category == "UNKNOWN":
+            source_requires_review = True
             warnings.append(_unknown_row_warning(line))
+
+    if pending_packet is not None:
+        _apply_packet_packaging(pending_packet, None, warnings)
 
     loose_bags_quantity = explicit_loose_bags
     if pallet_quantity == 0 and carton_quantity == 0:
         loose_bags_quantity += packaging_bags
+
+    products, carton_warnings = normalize_attache_carton_packages(
+        products, pallet_quantity=pallet_quantity, loose_bags_quantity=explicit_loose_bags,
+        carton_quantity=carton_quantity, companion_counts=companion_counts,
+        carton_rows=carton_rows, source_requires_review=source_requires_review,
+    )
+    warnings.extend(carton_warnings)
 
     return {
         "pallet_quantity": pallet_quantity,
@@ -691,6 +802,91 @@ def _parse_product_lines(lines):
         "product_lines": products,
         "warnings": list(dict.fromkeys(warnings)),
     }
+
+
+def normalize_attache_structured_product_rows(rows):
+    classified_rows = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            raise ValueError("Attaché product line response is invalid.")
+        code = str(row.get("code") or "").strip().upper()
+        description = str(row.get("description") or "").strip()
+        display_line = " ".join(value for value in (code, description) if value)
+        quantity = _structured_positive_integer(row.get("quantity_invoiced"))
+        upper_description = description.upper()
+
+        if _is_charge_row(code, description):
+            classification = {"category": "CHARGE"}
+        elif (
+            PACKAGING_CODE_PATTERN.fullmatch(code)
+            and "PLASTIC BAG" in upper_description
+            and quantity is not None
+        ):
+            classification = {
+                "category": "PACKAGING",
+                "quantity": quantity,
+                "unit": code,
+            }
+        elif code == "PAL" and "PALLET" in upper_description and quantity is not None:
+            classification = {
+                "category": "LOAD",
+                "load_kind": "PALLET",
+                "quantity": quantity,
+            }
+        elif code == "CTN" and (
+            "CARTON" in upper_description or "CTN" in upper_description
+        ) and quantity is not None:
+            classification = {
+                "category": "LOAD",
+                "load_kind": "CARTON",
+                "quantity": quantity,
+            }
+        elif code in {"LBAG", "LOOSEBAG", "LOOSE-BAG"} and quantity is not None:
+            classification = {
+                "category": "LOAD",
+                "load_kind": "LOOSE_BAG",
+                "quantity": quantity,
+            }
+        elif (
+            PRODUCT_CODE_PATTERN.fullmatch(code)
+            and code not in CHARGE_CODES
+            and not PACKAGING_CODE_PATTERN.fullmatch(code)
+            and code not in {"PAL", "CTN", "LBAG", "LOOSEBAG", "LOOSE-BAG"}
+            and description
+            and quantity is not None
+        ):
+            classification = {
+                "category": "PRODUCT",
+                "product": _product_line(
+                    code,
+                    description,
+                    quantity,
+                    row.get("unit") or "EACH",
+                ),
+            }
+        else:
+            classification = {"category": "UNKNOWN"}
+        classified_rows.append(
+            (display_line or "Attaché product line", classification)
+        )
+
+    return normalize_attache_classified_rows(classified_rows)
+
+
+def _structured_positive_integer(value):
+    if value in (None, "") or isinstance(value, bool):
+        return None
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    if (
+        not number.is_finite()
+        or number <= 0
+        or number != number.to_integral_value()
+    ):
+        return None
+    return int(number)
 
 
 def _line_item_rows(lines):
@@ -718,12 +914,18 @@ def _line_item_rows(lines):
 
 
 def _classify_invoice_row(line):
+    packet_summary = _parse_packet_summary_row(line)
+    if packet_summary:
+        return {"category": "PACKET_SUMMARY", **packet_summary}
     code = _line_code(line)
     if _is_charge_row(code, line):
         return {"category": "CHARGE"}
     packaging = _parse_packaging_row(code, line)
     if packaging:
         return {"category": "PACKAGING", **packaging}
+    packet_descriptor = _parse_packet_descriptor_row(code, line)
+    if packet_descriptor:
+        return {"category": "PACKET_DESCRIPTOR", **packet_descriptor}
     load = _parse_load_row(code, line)
     if load:
         return {"category": "LOAD", **load}
@@ -746,6 +948,79 @@ def _parse_packaging_row(code, line):
     if quantity <= 0:
         return None
     return {"quantity": quantity, "unit": code}
+
+
+def _parse_packet_summary_row(line):
+    match = re.fullmatch(r"\s*(\d+)\s*(?:PACKETS?|PKT)\s*", str(line or ""), re.IGNORECASE)
+    if not match or int(match.group(1)) <= 0:
+        return None
+    return {"quantity": int(match.group(1))}
+
+
+def _parse_packet_descriptor_row(code, line):
+    if code != "PKT":
+        return None
+    text = str(line or "")
+    phrase = re.search(r"\bPIECES\s+(?:IN\s+A|PER)\s+PACKET\b", text, re.IGNORECASE)
+    if not phrase:
+        return None
+
+    before_phrase = text[: phrase.start()]
+    encoded_match = re.search(r"\bPKT(\d+)\s*$", before_phrase, re.IGNORECASE)
+    pieces_match = re.search(r"(\d+)\s*$", before_phrase)
+    pieces_per_packet = None
+    encoded_packet_digits = None
+    if encoded_match:
+        encoded_packet_digits = encoded_match.group(1)
+    elif pieces_match and int(pieces_match.group(1)) > 0:
+        pieces_per_packet = int(pieces_match.group(1))
+
+    after_phrase = text[phrase.end() :]
+    quantity_match = re.search(
+        r"\b(\d+)\s*(?:PKT|PACKETS?)\b",
+        after_phrase,
+        re.IGNORECASE,
+    )
+    package_quantity = int(quantity_match.group(1)) if quantity_match else None
+    return {
+        "pieces_per_packet": pieces_per_packet,
+        "package_quantity": package_quantity,
+        "encoded_packet_digits": encoded_packet_digits,
+    }
+
+
+def _apply_packet_packaging(packet, summary_quantity, warnings):
+    descriptor_quantity = packet.get("package_quantity")
+    if (
+        descriptor_quantity is not None
+        and summary_quantity is not None
+        and descriptor_quantity != summary_quantity
+    ):
+        warnings.append(
+            "Packet quantity mismatch: "
+            f"descriptor says {descriptor_quantity}; summary says {summary_quantity}."
+        )
+
+    package_quantity = descriptor_quantity or summary_quantity
+    pieces_per_packet = packet.get("pieces_per_packet")
+    encoded_packet_digits = packet.get("encoded_packet_digits")
+    if pieces_per_packet is None and encoded_packet_digits:
+        summary_prefix = str(summary_quantity or "")
+        if (
+            summary_prefix
+            and encoded_packet_digits.startswith(summary_prefix)
+            and len(encoded_packet_digits) > len(summary_prefix)
+        ):
+            pieces_per_packet = int(encoded_packet_digits[len(summary_prefix) :])
+        elif len(encoded_packet_digits) <= 3:
+            pieces_per_packet = int(encoded_packet_digits)
+
+    if package_quantity and pieces_per_packet:
+        packet["product"]["package_quantity"] = package_quantity
+        packet["product"]["package_unit"] = f"PKT{pieces_per_packet}"
+        return
+
+    warnings.append("Packet packaging details require review.")
 
 
 def _parse_load_row(code, line):
@@ -772,7 +1047,7 @@ def _load_row(load_kind, quantity):
 
 
 def _parse_named_load_quantity(line, label_pattern):
-    before = re.search(rf"\b(\d+)\s*{label_pattern}\b", line, re.IGNORECASE)
+    before = re.search(rf"(?<!\d)(\d+)\s*{label_pattern}\b", line, re.IGNORECASE)
     if before and int(before.group(1)) > 0:
         return int(before.group(1))
     after = re.search(rf"\b{label_pattern}\s+(\d+)\b", line, re.IGNORECASE)
@@ -838,6 +1113,41 @@ def _parse_product_row(code, line):
 
 def _parse_compact_product_row(code, line):
     remainder = str(line or "")[len(code) :].strip()
+    unit_pattern = "|".join(sorted(PRODUCT_UNITS, key=len, reverse=True))
+    leading_unit = re.match(
+        rf"^({unit_pattern})(\d+)(?=[A-Z])(.+)$",
+        remainder,
+        re.IGNORECASE,
+    )
+    if leading_unit:
+        name_tokens = _strip_trailing_numeric_tokens(leading_unit.group(3).split())
+        name = _clean_product_name(" ".join(name_tokens))
+        if name:
+            return _product_line(
+                code,
+                name,
+                int(leading_unit.group(2)),
+                leading_unit.group(1),
+            )
+
+    leading_quantity = re.match(r"^(\d+)(?=[A-Z])(.+)$", remainder, re.IGNORECASE)
+    if leading_quantity:
+        payload = leading_quantity.group(2).split()
+        for unit_index in range(len(payload) - 1, 0, -1):
+            unit = payload[unit_index].upper()
+            if unit not in PRODUCT_UNITS:
+                continue
+            if not payload[unit_index + 1 :] or not _is_decimal(payload[unit_index + 1]):
+                continue
+            name = _clean_product_name(" ".join(payload[:unit_index]))
+            if name:
+                return _product_line(
+                    code,
+                    name,
+                    int(leading_quantity.group(1)),
+                    unit,
+                )
+
     match = re.match(
         r"^(\d+)(?=[A-Z])(.+?)(?:\d[\d.,]*)+(KG|BAG|ROLL|PACK|BOX|CTN)\s*$",
         remainder,
@@ -852,6 +1162,14 @@ def _parse_product_around_unit(code, parts, unit_index, unit):
     after = parts[unit_index + 1 :]
     if not after:
         return None
+    inline_product = _parse_inline_quantity_after_financials(after)
+    if inline_product:
+        quantity, name = inline_product
+        product = _product_line(code, name, quantity, unit)
+        if product["unit"] in {"BAG", "BAGS"}:
+            product["package_quantity"] = quantity
+            product["package_unit"] = "BAG"
+        return product
     if _is_integer(after[0]):
         quantity = int(after[0])
         name_tokens = _strip_trailing_numeric_tokens(after[1:])
@@ -860,12 +1178,40 @@ def _parse_product_around_unit(code, parts, unit_index, unit):
         name_tokens = list(after[1:-1])
         while name_tokens and _is_decimal(name_tokens[0]):
             name_tokens.pop(0)
+    elif _is_decimal(after[0]) and len(after) >= 3:
+        quantity_index = next(
+            (
+                index
+                for index, token in enumerate(after)
+                if index > 0
+                and _is_integer(token)
+                and any(not _is_decimal(candidate) for candidate in after[index + 1 :])
+            ),
+            None,
+        )
+        if quantity_index is None:
+            return None
+        quantity = int(after[quantity_index])
+        name_tokens = list(after[quantity_index + 1 :])
     else:
         return None
     name = _clean_product_name(" ".join(name_tokens))
     if not name or quantity <= 0:
         return None
     return _product_line(code, name, quantity, unit)
+
+
+def _parse_inline_quantity_after_financials(tokens):
+    for index in range(3, len(tokens)):
+        if not all(_is_decimal(token) for token in tokens[:index]):
+            break
+        match = re.fullmatch(r"(\d+)(?=[A-Z])(.+)", tokens[index], re.IGNORECASE)
+        if not match or int(match.group(1)) <= 0:
+            continue
+        name = _clean_product_name(" ".join([match.group(2), *tokens[index + 1 :]]))
+        if name:
+            return int(match.group(1)), name
+    return None
 
 
 def _strip_trailing_numeric_tokens(tokens):
@@ -891,11 +1237,16 @@ def _product_line(code, name, quantity, unit):
     return {
         "product_name": _clean_product_name(name),
         "quantity": quantity,
-        "unit": str(unit or "").upper(),
+        "unit": _canonical_product_unit(unit),
         "product_code": code,
         "package_quantity": None,
         "package_unit": None,
     }
+
+
+def _canonical_product_unit(unit):
+    normalized = str(unit or "").upper()
+    return "EACH" if normalized == "EAC" else normalized
 
 
 def _clean_product_name(value):
@@ -1078,6 +1429,7 @@ def _build_warnings(invoice_number, company_name, delivery_date, suburb, product
     if (
         product_result["pallet_quantity"] <= 0
         and product_result["loose_bags_quantity"] <= 0
+        and product_result.get("carton_quantity", 0) <= 0
     ):
         warnings.append("No delivery load quantity was found.")
     return warnings

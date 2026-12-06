@@ -4,7 +4,14 @@ from backend.services.manual_dispatch.assignment_service import AssignmentServic
 from backend.services.manual_dispatch.auth_service import OperatorAuthService
 from backend.services.manual_dispatch.board_service import BoardService
 from backend.services.manual_dispatch.delivery_run_sheet_service import DeliveryRunSheetService
+from backend.services.manual_dispatch.delivery_order_status_lookup_service import DeliveryOrderStatusLookupService
 from backend.services.manual_dispatch.delivery_workspace_board_service import DeliveryWorkspaceBoardService
+from backend.services.manual_dispatch.delivery_order_date_rollover_service import (
+    DeliveryOrderDateRolloverService,
+)
+from backend.services.manual_dispatch.delivery_suburb_region_service import (
+    DeliveryOrderAreaResolver,
+)
 from backend.services.manual_dispatch.delivery_workspace_mutation_service import DeliveryWorkspaceMutationService
 from backend.services.manual_dispatch.final_summary_service import FinalSummaryService
 from backend.services.manual_dispatch.id_generation import ManualDispatchIdGenerator
@@ -54,12 +61,22 @@ class ManualDispatchService:
         )
         self.id_generator = ManualDispatchIdGenerator(self.repository)
         self.auth_service = OperatorAuthService(self.repository)
+        self.delivery_order_date_rollover_service = DeliveryOrderDateRolloverService(
+            self.repository,
+        )
         self.assignment_service = AssignmentService(
             self.repository,
             self.validator,
             self.board_service,
+            self.delivery_order_date_rollover_service,
         )
-        self.order_service = OrderService(self.repository, self.id_generator)
+        self.delivery_order_area_resolver = DeliveryOrderAreaResolver(self.repository)
+        self.delivery_order_status_lookup_service = DeliveryOrderStatusLookupService(self.repository)
+        self.order_service = OrderService(
+            self.repository,
+            self.id_generator,
+            self.delivery_order_area_resolver,
+        )
         self.specification_service = SpecificationService(
             self.repository,
             self.validator,
@@ -79,7 +96,9 @@ class ManualDispatchService:
             self.validator,
         )
         self.delivery_workspace_board_service = DeliveryWorkspaceBoardService(
-            self.repository
+            self.repository,
+            self.delivery_order_area_resolver,
+            self.delivery_order_date_rollover_service,
         )
         self.opshop_workspace_board_service = OpShopWorkspaceBoardService(
             self.repository,
@@ -89,6 +108,7 @@ class ManualDispatchService:
             self.repository,
             self.validator,
             self.delivery_workspace_board_service,
+            self.delivery_order_date_rollover_service,
         )
         self.opshop_workspace_mutation_service = OpShopWorkspaceMutationService(
             self.repository,
@@ -122,6 +142,18 @@ class ManualDispatchService:
 
     def get_delivery_workspace_board(self, dispatch_date):
         return self.delivery_application_service.get_delivery_workspace_board(dispatch_date)
+
+    def lookup_delivery_orders_by_invoice(self, invoice_number):
+        return self.delivery_application_service.lookup_delivery_orders_by_invoice(invoice_number)
+
+    def classify_delivery_area(self, request):
+        return self.delivery_application_service.classify_delivery_area(request)
+
+    def update_delivery_order_area(self, order_id, request):
+        return self.delivery_application_service.update_delivery_order_area(
+            order_id,
+            request,
+        )
 
     def get_delivery_trip_summary_board(self, delivery_date):
         return self.delivery_application_service.get_delivery_trip_summary_board(delivery_date)
@@ -165,6 +197,11 @@ class ManualDispatchService:
         request,
     ):
         return self.opshop_application_service.assign_opshop_workspace_countryside_route_group(route_group_id, request)
+
+    def reorder_countryside_pickup_order(self, request):
+        return self.opshop_application_service.reorder_countryside_pickup_order(
+            request
+        )
 
     def create_generated_delivery_run_sheet(self, request):
         return self.delivery_application_service.create_generated_delivery_run_sheet(request)
@@ -260,6 +297,17 @@ class ManualDispatchService:
     def _record_order_event(self, action, order):
         return self.delivery_event_recorder._record_order_event(action, order)
 
+    def _record_delivery_order_area_change(self, before, after):
+        return self.delivery_event_recorder.record_delivery_order_area_change(
+            before,
+            after,
+        )
+
+    def _record_delivery_order_date_rollovers(self, rollovers):
+        return self.delivery_event_recorder.record_delivery_order_date_rollovers(
+            rollovers
+        )
+
     def _record_delivery_assignment_change(
         self,
         dispatch_date,
@@ -344,8 +392,8 @@ class ManualDispatchService:
     def _assignment_label(self, snapshot):
         return self.delivery_event_recorder._assignment_label(snapshot)
 
-    def _vehicle_assignment_snapshot(self, _dispatch_date, delivery_date, driver_id):
-        return self.delivery_event_recorder._vehicle_assignment_snapshot(_dispatch_date, delivery_date, driver_id)
+    def _vehicle_assignment_snapshot(self, _dispatch_date, delivery_date, driver_id, trip_no=None):
+        return self.delivery_event_recorder._vehicle_assignment_snapshot(_dispatch_date, delivery_date, driver_id, trip_no)
 
     def _driver_name(self, driver_id):
         return self.specification_event_recorder._driver_name(driver_id)
@@ -396,8 +444,8 @@ class ManualDispatchService:
     def assign_vehicle_to_driver(self, request):
         return self.legacy_application_service.assign_vehicle_to_driver(request)
 
-    def clear_driver_vehicle_assignment(self, dispatch_date, driver_id, delivery_date=None):
-        return self.legacy_application_service.clear_driver_vehicle_assignment(dispatch_date, driver_id, delivery_date)
+    def clear_driver_vehicle_assignment(self, dispatch_date, driver_id, delivery_date=None, trip_no=None):
+        return self.legacy_application_service.clear_driver_vehicle_assignment(dispatch_date, driver_id, delivery_date, trip_no)
 
     def create_order(self, request):
         return self.legacy_application_service.create_order(request)
@@ -416,6 +464,9 @@ class ManualDispatchService:
 
     def cancel_delivery_order(self, order_id):
         return self.delivery_application_service.cancel_delivery_order(order_id)
+
+    def get_delivery_order_cancellation_eligibility(self, order_id):
+        return self.delivery_application_service.get_delivery_order_cancellation_eligibility(order_id)
 
     def ensure_opshop_pickup_tasks_for_window(self, request):
         return self.opshop_application_service.ensure_opshop_pickup_tasks_for_window(request)

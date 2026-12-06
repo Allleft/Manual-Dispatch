@@ -33,6 +33,7 @@ class SQLiteRowMapperMixin:
         return Order(
             order_id=row["order_id"],
             invoice_number=row["invoice_number"],
+            invoice_date=row["invoice_date"] if "invoice_date" in row.keys() else None,
             order_no=row["order_no"] if "order_no" in row.keys() else None,
             company_name=row["company_name"],
             phone=row["phone"],
@@ -97,6 +98,7 @@ class SQLiteRowMapperMixin:
             delivery_date=row["delivery_date"],
             driver_id=row["driver_id"],
             vehicle_id=row["vehicle_id"],
+            trip_no=_row_value(row, "trip_no"),
         )
 
     def _row_to_final_trip_summary(self, row):
@@ -297,6 +299,7 @@ class SQLiteRowMapperMixin:
             dispatch_date=row["dispatch_date"],
             delivery_date=row["delivery_date"],
             driver_id=row["driver_id"],
+            trip_no=_row_value(row, "trip_no"),
             driver_name_snapshot=row["driver_name_snapshot"],
             vehicle_id=row["vehicle_id"],
             vehicle_rego_snapshot=row["vehicle_rego_snapshot"],
@@ -462,6 +465,7 @@ class SQLiteRowMapperMixin:
             default_driver_name_snapshot=row["default_driver_name_snapshot"],
             pickup_category=_row_value(row, "pickup_category", "NORMAL") or "NORMAL",
             route_group_id=_row_value(row, "route_group_id"),
+            regular_route_sequence=_row_value(row, "regular_route_sequence"),
         )
 
     def _row_to_opshop_pickup_schedule_candidate(self, row):
@@ -481,6 +485,7 @@ class SQLiteRowMapperMixin:
             pickup_category=_row_value(row, "pickup_category", "NORMAL") or "NORMAL",
             route_group_id=_row_value(row, "route_group_id"),
             route_group_name=_row_value(row, "route_group_name"),
+            regular_route_sequence=_row_value(row, "regular_route_sequence"),
         )
 
     def _row_to_opshop_template(self, row):
@@ -513,6 +518,7 @@ class SQLiteRowMapperMixin:
             pickup_category=_row_value(row, "pickup_category", "NORMAL") or "NORMAL",
             route_group_id=_row_value(row, "route_group_id"),
             route_group_name=_row_value(row, "route_group_name"),
+            regular_route_sequence=_row_value(row, "regular_route_sequence"),
         )
 
     def _row_to_opshop_pickup_task(self, row):
@@ -530,6 +536,7 @@ class SQLiteRowMapperMixin:
             notes=row["notes"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+            trip_sequence=_row_value(row, "trip_sequence"),
         )
 
     def _row_to_opshop_pickup_board_item(self, row):
@@ -572,6 +579,8 @@ class SQLiteRowMapperMixin:
             pickup_category=_row_value(row, "pickup_category", "NORMAL") or "NORMAL",
             route_group_id=_row_value(row, "route_group_id"),
             route_group_name=_row_value(row, "route_group_name"),
+            regular_route_sequence=_row_value(row, "regular_route_sequence"),
+            trip_sequence=_row_value(row, "trip_sequence"),
         )
 
 

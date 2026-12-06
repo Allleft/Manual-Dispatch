@@ -32,6 +32,82 @@ class DeliveryEventRecorder(FacadeAuditRecorder):
             },
         )
 
+    def record_delivery_order_date_rollovers(self, rollovers):
+        for change in rollovers or []:
+            order_id = change["order_id"]
+            label = (
+                change.get("invoice_number")
+                or change.get("order_no")
+                or order_id
+            )
+            previous_date = change["previous_delivery_date"]
+            new_date = change["new_delivery_date"]
+            self._record_logbook(
+                result="SUCCESS",
+                workspace="DELIVERY",
+                actor="System",
+                action="ORDER_DELIVERY_DATE_ROLLED_FORWARD",
+                entity_type="ORDER",
+                entity_id=label,
+                summary=(
+                    f"Order {label} Delivery Date was automatically rolled forward "
+                    f"from {previous_date} to {new_date}."
+                ),
+                delivery_date=new_date,
+                metadata={
+                    "order_id": order_id,
+                    "invoice_number": change.get("invoice_number"),
+                    "order_no": change.get("order_no"),
+                    "previous_delivery_date": previous_date,
+                    "new_delivery_date": new_date,
+                    "reason": "unassigned_daily_rollover",
+                },
+            )
+
+    def record_delivery_order_area_change(self, before, order):
+        if not order:
+            return
+        before = dict(before or {})
+        cleared = order.delivery_area_override is None
+        action = (
+            "ORDER_DELIVERY_AREA_OVERRIDE_CLEARED"
+            if cleared
+            else "ORDER_DELIVERY_AREA_OVERRIDDEN"
+        )
+        label = self._order_entity_id(order)
+        if cleared:
+            summary = (
+                f"Order {label} Delivery Area override was cleared; automatic "
+                f"area is {order.auto_delivery_area or 'Needs Review'}."
+            )
+        else:
+            summary = (
+                f"Order {label} moved from "
+                f"{before.get('delivery_area') or 'Needs Review'} to "
+                f"{order.delivery_area}."
+            )
+        self._record_logbook(
+            result="SUCCESS",
+            workspace="DELIVERY",
+            action=action,
+            entity_type="ORDER",
+            entity_id=label,
+            summary=summary,
+            delivery_date=order.delivery_date,
+            metadata={
+                "order_id": order.order_id,
+                "previous_effective_area": before.get("delivery_area"),
+                "new_effective_area": order.delivery_area,
+                "auto_delivery_area": order.auto_delivery_area,
+                "auto_delivery_region": order.auto_delivery_region,
+                "previous_override_area": before.get("delivery_area_override"),
+                "new_override_area": order.delivery_area_override,
+                "delivery_area_source": order.delivery_area_source,
+                "suburb": order.suburb,
+                "postcode": order.postcode,
+            },
+        )
+
     def _record_delivery_assignment_change(
         self,
         dispatch_date,
@@ -122,7 +198,8 @@ class DeliveryEventRecorder(FacadeAuditRecorder):
             or dispatch_date
             or delivery_date
         )
-        metadata = {"before": before or {}, "after": after or {}}
+        metadata = {"before": before or {}, "after": after or {},
+                    "trip_no": (after or before or {}).get("trip_no")}
         if before and not after:
             self._record_logbook(
                 result="SUCCESS",
@@ -261,6 +338,7 @@ class DeliveryEventRecorder(FacadeAuditRecorder):
             run_sheet_id=run_sheet.run_sheet_id,
             metadata={
                 "run_sheet_id": run_sheet.run_sheet_id,
+                "trip_no": run_sheet.trip_no,
                 "delivery_date": run_sheet.delivery_date,
                 "driver": run_sheet.driver_name_snapshot,
                 "delivered_count": summary.delivered_count,
@@ -422,6 +500,7 @@ class DeliveryEventRecorder(FacadeAuditRecorder):
             run_sheet_id=run_sheet.run_sheet_id,
             metadata={
                 "order_count": order_count,
+                "trip_no": run_sheet.trip_no,
                 "trip1_count": trip_counts.get("trip1", 0),
                 "trip2_count": trip_counts.get("trip2", 0),
                 "total_pallets": run_sheet.total_pallets,
@@ -495,26 +574,23 @@ class DeliveryEventRecorder(FacadeAuditRecorder):
             return "Unassigned"
         return f"{snapshot.get('driver') or 'Unknown'} / {snapshot.get('trip') or 'Trip'}"
 
-    def _vehicle_assignment_snapshot(self, _dispatch_date, delivery_date, driver_id):
+    def _vehicle_assignment_snapshot(self, _dispatch_date, delivery_date, driver_id, trip_no=None):
         if not delivery_date or not driver_id:
             return None
-        assignments = self.repository.list_driver_vehicle_assignments_for_delivery_date(
-            delivery_date
-        )
-        assignment = next(
-            (
-                item
-                for item in assignments
-                if item.driver_id == driver_id
-            ),
-            None,
-        )
+        if trip_no is not None:
+            assignment = self.repository.get_delivery_trip_vehicle_assignment(delivery_date, driver_id, trip_no)
+        else:
+            assignment = next(
+                (item for item in self.repository.list_driver_vehicle_assignments_for_delivery_date(delivery_date)
+                 if item.driver_id == driver_id), None,
+            )
         if not assignment:
             return None
         return {
             "dispatch_date": assignment.dispatch_date,
             "vehicle_id": assignment.vehicle_id,
             "vehicle": self._vehicle_label(assignment.vehicle_id),
+            "trip_no": trip_no,
         }
 
     def _order_entity_id(self, order):

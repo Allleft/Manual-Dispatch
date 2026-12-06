@@ -43,6 +43,22 @@ class ManualDispatchApiContractTest(unittest.TestCase):
             ("POST", "/api/manual-dispatch/orders"),
             ("POST", "/api/manual-dispatch/orders/import-attache-pdf-preview"),
             ("POST", "/api/manual-dispatch/orders/import-attache-pdf-commit"),
+            (
+                "POST",
+                "/api/manual-dispatch/delivery/orders/import-attache-direct-preview",
+            ),
+            (
+                "POST",
+                "/api/manual-dispatch/delivery/orders/import-attache-current-future-preview",
+            ),
+            (
+                "POST",
+                "/api/manual-dispatch/delivery/orders/import-attache-current-future-commit",
+            ),
+            ("POST", "/api/manual-dispatch/delivery/orders/import-delivery-docket-docx-preview"),
+            ("POST", "/api/manual-dispatch/delivery/orders/import-delivery-docket-docx-commit"),
+            ("POST", "/api/manual-dispatch/delivery/area-classification"),
+            ("PATCH", "/api/manual-dispatch/delivery/orders/{order_id}/delivery-area"),
             ("PATCH", "/api/manual-dispatch/orders/{order_id}"),
             ("POST", "/api/manual-dispatch/orders/{order_id}/cancel"),
             ("GET", "/api/manual-dispatch/opshop-pickups/export-excel"),
@@ -86,7 +102,11 @@ class ManualDispatchApiContractTest(unittest.TestCase):
             for method in route.methods
         }
 
-        self.assertEqual(95, len(routes))
+        stage2_day_vehicle_paths = {
+            "/api/manual-dispatch/delivery/day-vehicle-assignments",
+            "/api/manual-dispatch/delivery/day-vehicle-assignments/clear",
+        }
+        self.assertEqual(105, len(routes))
         self.assertEqual(
             {
                 ("POST", "/api/manual-dispatch/auth/login"),
@@ -96,7 +116,17 @@ class ManualDispatchApiContractTest(unittest.TestCase):
             public_routes,
         )
         protected_routes = [route for route in routes if route.dependant.dependencies]
-        self.assertEqual(92, len(protected_routes))
+        self.assertEqual(102, len(protected_routes))
+        protected_paths = {route.path for route in protected_routes}
+        self.assertIn(
+            "/api/manual-dispatch/delivery/orders/{order_id}/cancellation-eligibility",
+            protected_paths,
+        )
+        self.assertFalse(stage2_day_vehicle_paths & protected_paths)
+        self.assertIn(
+            "/api/manual-dispatch/delivery/orders/lookup",
+            protected_paths,
+        )
         for route in protected_routes:
             dependency_names = {
                 getattr(dependency.call, "__name__", "")

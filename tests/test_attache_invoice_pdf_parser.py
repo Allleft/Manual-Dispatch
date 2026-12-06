@@ -1,12 +1,37 @@
+from datetime import date
 import unittest
 
 from backend.services.manual_dispatch.attache_invoice_pdf_parser import (
     _find_postcode,
+    _is_stop_marker,
     parse_attache_invoice_text,
 )
+from tests.attache_docket_parser_fixtures import INVOICE_186598_PDF_TEXT
 
 
 class AttacheInvoicePdfParserTest(unittest.TestCase):
+    def test_invoice_186598_numeric_stock_codes_keep_each_following_package(self):
+        parsed = parse_attache_invoice_text(
+            INVOICE_186598_PDF_TEXT,
+            source_filename="186598.pdf",
+            import_date=date(2026, 10, 5),
+        )
+
+        self.assertEqual("186598", parsed.invoice_number)
+        self.assertEqual("204722", parsed.order_no)
+        self.assertEqual(3, len(parsed.product_lines))
+        for product, code, name in zip(
+            parsed.product_lines,
+            ("34287-SEQ", "30576-SEQ", "35762-SEQ"),
+            ("WHITE COTTON RAGS 1.5KG", "PURE WHITE RAGS 1.5KG", "COLOURED COTTON RAGS 1.5KG"),
+        ):
+            self.assert_product(product, code, name, 224, "BAG", 224, "BAG1.5")
+        self.assertEqual((3, 0, 0), (
+            parsed.pallet_quantity, parsed.loose_bags_quantity, parsed.carton_quantity,
+        ))
+        self.assertEqual([], parsed.warnings)
+        self.assert_charge_data_excluded(parsed)
+
     def assert_product(
         self,
         line,
@@ -81,6 +106,7 @@ class AttacheInvoicePdfParserTest(unittest.TestCase):
             DEL 1DELIVERY /FUEL LEVY CHARGE 9.350.850.008.500DEL
             """,
             source_filename="181486.pdf",
+            import_date=date(2026, 2, 4),
         )
 
         self.assertEqual("181486", parsed.invoice_number)
@@ -523,6 +549,7 @@ class AttacheInvoicePdfParserTest(unittest.TestCase):
             GST 12.00
             """,
             source_filename="182438.pdf",
+            import_date=date(2026, 3, 20),
         )
 
         self.assertEqual("182438", parsed.invoice_number)
@@ -530,7 +557,7 @@ class AttacheInvoicePdfParserTest(unittest.TestCase):
         self.assertEqual("20032026", parsed.order_no)
         self.assert_order_number_not_in_note(parsed)
         self.assertEqual("SNAP PACK", parsed.company_name)
-        self.assertEqual("2026-03-21", parsed.delivery_date)
+        self.assertEqual("2026-03-23", parsed.delivery_date)
         self.assertEqual(0, parsed.pallet_quantity)
         self.assertEqual(15, parsed.loose_bags_quantity)
         self.assertEqual(0, parsed.carton_quantity)
@@ -581,6 +608,7 @@ class AttacheInvoicePdfParserTest(unittest.TestCase):
             FUEL LEVY CHARGE 1 DELIVERY
             """,
             source_filename="183075.pdf",
+            import_date=date(2026, 4, 21),
         )
 
         self.assertEqual("183075", parsed.invoice_number)
@@ -808,7 +836,518 @@ class AttacheInvoicePdfParserTest(unittest.TestCase):
         self.assertIsNone(parsed.product_lines[0]["package_unit"])
         self.assertEqual(5, parsed.product_lines[1]["package_quantity"])
         self.assertEqual("BAG5", parsed.product_lines[1]["package_unit"])
-        self.assertEqual(5, parsed.loose_bags_quantity)
+        self.assertEqual(15, parsed.loose_bags_quantity)
+        self.assertTrue(
+            any(
+                warning.startswith("Unclassified invoice item:")
+                for warning in parsed.warnings
+            )
+        )
+
+    def test_real_column_order_185517_equivalent_uses_import_date_and_bag_count(self):
+        parsed = parse_attache_invoice_text(
+            """
+            Invoice No 185517
+            Date 11/08/26
+            Order No Date
+            11/08/26 CUSPER 32074
+            Invoice to:
+            CUSTOM PERFORMANCE GARAGE
+            1 SANITIZED ROAD
+            HALLAM 3803
+            Deliver to:
+            CUSTOM PERFORMANCE GARAGE
+            1 SANITIZED ROAD
+            HALLAM
+            3803
+            Tax Invoice
+            RSING 96.25 KG 8.75 0.00 1.750 50 COLOR TSHIRT RAGS
+            BAG10 0.00 0.00 0.00 0.000 5 PLASTIC BAG 10 kg
+            Total Invoice:AUD 105.88
+            """,
+            source_filename="sanitized-185517.txt",
+            import_date=date(2026, 8, 12),
+        )
+
+        self.assertEqual("185517", parsed.invoice_number)
+        self.assertEqual("2026-08-11", parsed.invoice_date)
+        self.assertEqual("2026-08-13", parsed.delivery_date)
+        self.assertEqual("CUSTOM PERFORMANCE GARAGE", parsed.company_name)
+        self.assertEqual("HALLAM", parsed.suburb)
+        self.assertGreaterEqual(len(parsed.product_lines), 1)
+        self.assert_product(
+            parsed.product_lines[0],
+            "RSING",
+            "COLOR TSHIRT RAGS",
+            50,
+            "KG",
+            5,
+            "BAG10",
+        )
+        self.assertEqual(
+            (0, 5, 0),
+            (
+                parsed.pallet_quantity,
+                parsed.loose_bags_quantity,
+                parsed.carton_quantity,
+            ),
+        )
+
+    def test_real_column_order_185497_equivalent_uses_import_date_and_bag_count(self):
+        parsed = parse_attache_invoice_text(
+            """
+            Invoice No 185497
+            Date 11/08/26
+            Order No Date
+            11/08/26 SEVTRA 030482
+            Invoice to:
+            SEVILLE TRACTORS
+            2 SANITIZED ROAD
+            SEVILLE 3139
+            Deliver to:
+            SEVILLE TRACTORS
+            2 SANITIZED ROAD
+            SEVILLE
+            3139
+            Tax Invoice
+            RSING 305.25 KG 27.75 0.00 1.850 150 COLOR TSHIRT RAGS
+            BAG10 0.00 0.00 0.00 0.000 15 PLASTIC BAG 10 kg
+            Total Invoice:AUD 335.78
+            """,
+            source_filename="sanitized-185497.txt",
+            import_date=date(2026, 8, 12),
+        )
+
+        self.assertEqual("185497", parsed.invoice_number)
+        self.assertEqual("2026-08-11", parsed.invoice_date)
+        self.assertEqual("2026-08-13", parsed.delivery_date)
+        self.assertEqual("SEVILLE TRACTORS", parsed.company_name)
+        self.assertEqual("SEVILLE", parsed.suburb)
+        self.assertGreaterEqual(len(parsed.product_lines), 1)
+        self.assert_product(
+            parsed.product_lines[0],
+            "RSING",
+            "COLOR TSHIRT RAGS",
+            150,
+            "KG",
+            15,
+            "BAG10",
+        )
+        self.assertEqual(
+            (0, 15, 0),
+            (
+                parsed.pallet_quantity,
+                parsed.loose_bags_quantity,
+                parsed.carton_quantity,
+            ),
+        )
+
+    def test_compact_inline_quantity_185555_preserves_actual_and_bag_packaging(self):
+        parsed = parse_attache_invoice_text(
+            """
+            Customer
+            Code
+            Code Description Tax Amount
+            Invoice No
+            185555
+            Order No Date
+            13/08/26 RELLIL 13082026
+            Invoice to:
+            CAPRICORN HEAD OFFICE
+            LOCKED BAG 436
+            VICTORIA PARK PO 6979
+            Disc Price Per Total
+            Deliver to:
+            RELIABLE AUTOMOTIVE SERVICES 37358
+            FACT 52/70-72 CAVEHILL ROAD
+            LILYDALE
+            Tax Invoice
+            RSING 38.50 KG 3.50 0.00 1.750 20 COLOR TSHIRT RAGS
+            BAG10 0.00 0.00 0.00 0.000 2 PLASTIC BAG 10 kg
+            FIN-3PLY 44.00 BAG 4.00 0.00 40.000 1FINESSE-3PLY T/PAPER 180 SHTSx72ROLLS
+            DEL 11.00 DEL 1.00 0.00 10.000 1 DELIVERY /FUEL LEVY CHARGE
+            Total Invoice: $ 93.50
+            """,
+            source_filename="sanitized-185555.txt",
+            import_date=date(2026, 8, 13),
+        )
+
+        self.assertEqual("185555", parsed.invoice_number)
+        self.assertEqual(2, len(parsed.product_lines))
+        self.assert_product(
+            parsed.product_lines[0],
+            "RSING",
+            "COLOR TSHIRT RAGS",
+            20,
+            "KG",
+            2,
+            "BAG10",
+        )
+        self.assert_product(
+            parsed.product_lines[1],
+            "FIN-3PLY",
+            "FINESSE-3PLY T/PAPER 180 SHTS x 72 ROLLS",
+            1,
+            "BAG",
+            1,
+            "BAG",
+        )
+        self.assertEqual(
+            (0, 3, 0),
+            (
+                parsed.pallet_quantity,
+                parsed.loose_bags_quantity,
+                parsed.carton_quantity,
+            ),
+        )
+
+    def test_compact_inline_bag_quantity_is_structural_not_invoice_or_sku_specific(self):
+        parsed = parse_attache_invoice_text(
+            """
+            Invoice No 199555
+            Date 13/08/26
+            Invoice to:
+            GENERIC CUSTOMER
+            1 TEST ROAD
+            MELBOURNE 3000
+            Tax Invoice
+            PAPER-X 22.00 BAG 2.00 0.00 20.000 3GENERIC PAPER 200 SHTSx4ROLLS
+            Total Invoice: $ 22.00
+            """,
+            source_filename="compact-inline-bag.txt",
+            import_date=date(2026, 8, 13),
+        )
+
+        self.assertEqual(1, len(parsed.product_lines))
+        self.assert_product(
+            parsed.product_lines[0],
+            "PAPER-X",
+            "GENERIC PAPER 200 SHTS x 4 ROLLS",
+            3,
+            "BAG",
+            3,
+            "BAG",
+        )
+        self.assertEqual(3, parsed.loose_bags_quantity)
+
+    def test_total_tools_dandenong_address_profile_is_not_treated_as_total_footer(self):
+        parsed = parse_attache_invoice_text(
+            """
+            Invoice No
+            185505
+            Order NoDate
+            11/08/26 TOTDAN4 129534
+            Invoice to:
+            TOTAL TOOLS - DANDENONG
+            221-232 GREENS ROAD
+            DANDENONG 3175
+            Total
+            Deliver to:
+            TOTAL TOOLS - DANDENONG
+            221-232 GREENS ROAD
+            DANDENONG
+            web: www.melbournecleaningcloths.com.au
+            ABN: 23 114 428 563
+            Tax Invoice
+            9798 4533
+            3175
+            RSING 96.25 KG 8.75 0.00 1.750 50 COLOR TSHIRT RAGS
+            BAG10 0.00 0.00 0.00 0.000 5 PLASTIC BAG 10 kg
+            PAL 27.50 2.50 0.00 PLT 25.000 PALLET 1
+            BARCODES & LABELS
+            Total Invoice:AUD 133.38
+            """,
+            source_filename="sanitized-total-tools-dandenong.txt",
+            import_date=date(2026, 8, 13),
+        )
+
+        self.assertEqual("185505", parsed.invoice_number)
+        self.assertEqual("2026-08-11", parsed.invoice_date)
+        self.assertEqual("TOTDAN4", parsed.customer_code)
+        self.assertEqual("129534", parsed.order_no)
+        self.assertEqual("TOTAL TOOLS - DANDENONG", parsed.company_name)
+        self.assertEqual("221-232 GREENS ROAD", parsed.delivery_address)
+        self.assertEqual("DANDENONG", parsed.suburb)
+        self.assertEqual("3175", parsed.postcode)
+        self.assertEqual("9798 4533", parsed.phone)
+        self.assertEqual("2026-08-14", parsed.delivery_date)
+        self.assertEqual(1, parsed.pallet_quantity)
+        self.assertEqual(0, parsed.loose_bags_quantity)
+        self.assertEqual(
+            ["Unclassified invoice item: BARCODES & LABELS"],
+            parsed.warnings,
+        )
+        self.assertNotIn("Customer name was not found.", parsed.warnings)
+        self.assertNotIn("Suburb was not found.", parsed.warnings)
+
+    def test_total_tools_kilsyth_address_profile_is_not_treated_as_total_footer(self):
+        parsed = parse_attache_invoice_text(
+            """
+            Invoice No
+            185506
+            Order NoDate
+            11/08/26 TOTKIL 132367
+            Invoice to:
+            TOTAL TOOLS KILSYTH
+            CNR CANTERBURY RD & LIVERPOOL RD
+            KILSYTH 3137
+            Total
+            Deliver to:
+            TOTAL TOOLS KILSYTH
+            CNR CANTERBURY RD & LIVERPOOL RD
+            KILSYTH
+            web: www.melbournecleaningcloths.com.au
+            ABN: 23 114 428 563
+            Tax Invoice
+            8739 5110
+            3137
+            RSING 96.25 KG 8.75 0.00 1.750 50 COLOR TSHIRT RAGS
+            BAG10 0.00 0.00 0.00 0.000 5 PLASTIC BAG 10 kg
+            PAL 27.50 2.50 0.00 PLT 25.000 PALLET 1
+            BARCODES & LABELS
+            Total Invoice:AUD 133.38
+            """,
+            source_filename="sanitized-total-tools-kilsyth.txt",
+            import_date=date(2026, 8, 13),
+        )
+
+        self.assertEqual("185506", parsed.invoice_number)
+        self.assertEqual("2026-08-11", parsed.invoice_date)
+        self.assertEqual("TOTKIL", parsed.customer_code)
+        self.assertEqual("132367", parsed.order_no)
+        self.assertEqual("TOTAL TOOLS KILSYTH", parsed.company_name)
+        self.assertEqual(
+            "CNR CANTERBURY RD & LIVERPOOL RD",
+            parsed.delivery_address,
+        )
+        self.assertEqual("KILSYTH", parsed.suburb)
+        self.assertEqual("3137", parsed.postcode)
+        self.assertEqual("8739 5110", parsed.phone)
+        self.assertEqual("2026-08-14", parsed.delivery_date)
+        self.assertEqual(1, parsed.pallet_quantity)
+        self.assertEqual(0, parsed.loose_bags_quantity)
+        self.assertEqual(
+            ["Unclassified invoice item: BARCODES & LABELS"],
+            parsed.warnings,
+        )
+        self.assertNotIn("Customer name was not found.", parsed.warnings)
+        self.assertNotIn("Suburb was not found.", parsed.warnings)
+
+    def test_total_customer_names_are_not_stop_markers_but_total_footers_are(self):
+        self.assertFalse(_is_stop_marker("TOTAL TOOLS - DANDENONG"))
+        self.assertFalse(_is_stop_marker("TOTAL TOOLS KILSYTH"))
+        for footer in (
+            "Total",
+            "TOTAL:",
+            "Total Invoice:AUD 352.00",
+            "Total Net Amount 320.00",
+            "Total GST 32.00",
+            "Total Amount 352.00",
+        ):
+            with self.subTest(footer=footer):
+                self.assertTrue(_is_stop_marker(footer))
+
+    def test_real_packet_layout_185526_maps_packet_metadata_to_one_product(self):
+        parsed = parse_attache_invoice_text(
+            """
+            Invoice No
+            185526
+            Order NoDate
+            12/08/26 LOTHEI PO-1677
+            Invoice to:
+            LOTUS COMMERCIAL PTY LTD - MEL
+            2/58 DOUGHARTY RD
+            HEIDELBERG 3084
+            Deliver to:
+            LOTUS COMMERCIAL PTY LTD - MEL
+            2/58 DOUGHARTY RD
+            HEIDELBERG
+            Tax Invoice
+            1300 653 536
+            3084
+            Code Description Price Per Net Amt+GST
+            RBATH KG450COLOURED TOWEL MIX #10 2.300 1,138.50 1035.00 103.50
+            BAG10 45PLASTIC BAG 10 kg 0.000 0.00 0.00 0.00
+            MIC-MICROF 250MICRO FIBRE CLOTH 40 X 40 EACH 1.090 299.75 272.50 27.25
+            PKT PKT1025 PIECES IN A PACKET 0.000 0.00 0.00 0.00
+            10 PACKETS
+            PAL PLT1PALLET 0.000 0.00 0.00 0.00
+            DEL DEL1DELIVERY /FUEL LEVY CHARGE 10.000 11.00 10.00 1.00
+            """,
+            source_filename="sanitized-185526.txt",
+            import_date=date(2026, 8, 13),
+        )
+
+        self.assertEqual("185526", parsed.invoice_number)
+        self.assertEqual("2026-08-12", parsed.invoice_date)
+        self.assertEqual("PO-1677", parsed.order_no)
+        self.assertEqual("LOTUS COMMERCIAL PTY LTD - MEL", parsed.company_name)
+        self.assertEqual("1300 653 536", parsed.phone)
+        self.assertEqual("2/58 DOUGHARTY RD", parsed.delivery_address)
+        self.assertEqual("HEIDELBERG", parsed.suburb)
+        self.assertEqual("3084", parsed.postcode)
+        self.assertEqual("2026-08-14", parsed.delivery_date)
+        self.assertEqual(1, parsed.pallet_quantity)
+        self.assertEqual(0, parsed.loose_bags_quantity)
+        self.assertEqual(0, parsed.carton_quantity)
+        self.assertEqual(2, len(parsed.product_lines))
+        self.assert_product(
+            parsed.product_lines[0],
+            "RBATH",
+            "COLOURED TOWEL MIX #10",
+            450,
+            "KG",
+            45,
+            "BAG10",
+        )
+        self.assert_product(
+            parsed.product_lines[1],
+            "MIC-MICROF",
+            "MICRO FIBRE CLOTH 40 X 40",
+            250,
+            "EACH",
+            10,
+            "PKT25",
+        )
+        packet_warning_text = " ".join(parsed.warnings).upper()
+        self.assertNotIn("PKT", packet_warning_text)
+        self.assertNotIn("PACKET", packet_warning_text)
+
+    def test_packet_summary_variants_confirm_structural_packet_packaging(self):
+        for summary in ("10 PACKETS", "10 PACKET", "10 PKT"):
+            with self.subTest(summary=summary):
+                parsed = parse_attache_invoice_text(
+                    f"""
+                    Invoice No 199101
+                    Invoice Date 12/08/26
+                    Invoice to:
+                    PACKET TEST CUSTOMER
+                    1 TEST ROAD
+                    RICHMOND 3121
+                    Deliver to:
+                    PACKET TEST CUSTOMER
+                    1 TEST ROAD
+                    RICHMOND
+                    3121
+                    Code Description Price Per Net Amt+GST
+                    MICRO 250MICRO FIBRE CLOTH EACH 1.000 1.00 1.00 0.00
+                    PKT 25 PIECES PER PACKET 0.000 0.00 0.00 0.00
+                    {summary}
+                    """,
+                    source_filename="packet-summary.txt",
+                    import_date=date(2026, 8, 13),
+                )
+
+                self.assertEqual(1, len(parsed.product_lines))
+                self.assert_product(
+                    parsed.product_lines[0],
+                    "MICRO",
+                    "MICRO FIBRE CLOTH",
+                    250,
+                    "EACH",
+                    10,
+                    "PKT25",
+                )
+                self.assertEqual(0, parsed.loose_bags_quantity)
+                self.assertFalse(any("Unclassified" in warning for warning in parsed.warnings))
+
+    def test_packet_descriptor_and_summary_mismatch_requires_review_warning(self):
+        parsed = parse_attache_invoice_text(
+            """
+            Invoice No 199102
+            Invoice Date 12/08/26
+            Invoice to:
+            PACKET TEST CUSTOMER
+            1 TEST ROAD
+            RICHMOND 3121
+            Deliver to:
+            PACKET TEST CUSTOMER
+            1 TEST ROAD
+            RICHMOND
+            3121
+            Code Description Price Per Net Amt+GST
+            MICRO 250MICRO FIBRE CLOTH EAC 1.000 1.00 1.00 0.00
+            PKT 25 PIECES IN A PACKET 8 PKT 0.000 0.00 0.00 0.00
+            10 PACKETS
+            """,
+            source_filename="packet-mismatch.txt",
+            import_date=date(2026, 8, 13),
+        )
+
+        self.assert_product(
+            parsed.product_lines[0],
+            "MICRO",
+            "MICRO FIBRE CLOTH",
+            250,
+            "EACH",
+            8,
+            "PKT25",
+        )
+        self.assertEqual(0, parsed.loose_bags_quantity)
+        self.assertTrue(
+            any("packet quantity mismatch" in warning.lower() for warning in parsed.warnings),
+            parsed.warnings,
+        )
+
+    def test_import_delivery_date_skips_weekends_for_each_import_day(self):
+        invoice_text = """
+        Invoice No 199002
+        Invoice Date 09/08/26
+        Invoice to:
+        WEEKDAY CUSTOMER
+        2 SANITIZED ROAD
+        RICHMOND 3121
+        Deliver to:
+        WEEKDAY CUSTOMER
+        2 SANITIZED ROAD
+        RICHMOND
+        3121
+        Tax Invoice
+        RSING 4.13 KG 25 COLOR TSHIRT RAGS 1.650 45.38 41.25
+        BAG5 0.00 5 PLASTIC BAG 5 kg 0.000 0.00 0.00
+        """
+        cases = (
+            (date(2026, 8, 20), "2026-08-21"),
+            (date(2026, 8, 21), "2026-08-24"),
+            (date(2026, 8, 22), "2026-08-24"),
+            (date(2026, 8, 23), "2026-08-24"),
+            (date(2026, 8, 24), "2026-08-25"),
+        )
+
+        for import_date, expected in cases:
+            with self.subTest(import_date=import_date):
+                parsed = parse_attache_invoice_text(
+                    invoice_text,
+                    source_filename=f"weekday-{import_date.isoformat()}.txt",
+                    import_date=import_date,
+                )
+                self.assertEqual(expected, parsed.delivery_date)
+
+    def test_source_delivery_date_does_not_override_import_business_date(self):
+        parsed = parse_attache_invoice_text(
+            """
+            Invoice No 199003
+            Invoice Date 09/08/26
+            Delivery Date 20/08/26
+            Invoice to:
+            EXPLICIT DATE CUSTOMER
+            3 SANITIZED ROAD
+            RICHMOND 3121
+            Deliver to:
+            EXPLICIT DATE CUSTOMER
+            3 SANITIZED ROAD
+            RICHMOND
+            3121
+            Tax Invoice
+            RSING 4.13 KG 25 COLOR TSHIRT RAGS 1.650 45.38 41.25
+            BAG5 0.00 5 PLASTIC BAG 5 kg 0.000 0.00 0.00
+            """,
+            source_filename="explicit-delivery-date.txt",
+            import_date=date(2026, 8, 21),
+        )
+
+        self.assertEqual("2026-08-09", parsed.invoice_date)
+        self.assertEqual("2026-08-24", parsed.delivery_date)
 
 
 if __name__ == "__main__":

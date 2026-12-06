@@ -4,6 +4,8 @@ import {
 } from "../utils/date-utils.js";
 
 
+import { defaultDeliveryOrderLookupState } from "./delivery-order-lookup-state.js";
+
 export const DEFAULT_DISPATCH_DATE = getTodayLocalDateString();
 export const DEFAULT_TRIP_SUMMARY_DATE = getNextBusinessDayLocalDateString();
 export const AUTH_ACCOUNT_NAME_SESSION_KEY = "manualDispatchAccountName";
@@ -11,6 +13,7 @@ export const AUTH_ACCOUNT_ID_SESSION_KEY = "manualDispatchAccountId";
 
 
 export const state = {
+  deliveryOrderLookup: defaultDeliveryOrderLookupState(),
   dispatchDate: DEFAULT_DISPATCH_DATE,
   driverSummaryDeliveryDate: DEFAULT_TRIP_SUMMARY_DATE,
   activeBoardView: "task-pool",
@@ -65,8 +68,40 @@ export const state = {
     isOpen: false,
     isPreviewing: false,
     isCommitting: false,
+    isDirectLookupPending: false,
+    step: "files",
+    reviewSource: "attache",
+    files: [],
+    rows: [],
+    directInvoiceNumber: "",
+    directLookupError: "",
+    expandedRowIds: {},
+    search: "",
+    filter: "ALL",
+    error: "",
+    success: "",
+  },
+  deliveryDocumentImportState: {
+    isOpen: false,
+    source: "chooser",
+  },
+  deliveryDocketImportState: {
+    isPreviewing: false,
+    isCommitting: false,
     step: "files",
     files: [],
+    rows: [],
+    expandedRowIds: {},
+    search: "",
+    filter: "ALL",
+    error: "",
+    success: "",
+  },
+  deliveryAttacheCurrentFutureImportState: {
+    isLoading: false,
+    isCommitting: false,
+    hasLoaded: false,
+    fromDate: "",
     rows: [],
     expandedRowIds: {},
     search: "",
@@ -124,7 +159,9 @@ export const state = {
   isOncallOpShopPickupTemplatePickerOpen: false,
   collapsedRegularOpShopPickupDates: {},
   collapsedOncallOpShopPickupDates: {},
+  collapsedCountrysideOpShopPickupDates: {},
   collapsedCountrysideOpShopPickupRouteGroups: {},
+  expandedCountrysideTemplateRouteGroups: {},
   opshopPickupScheduleCandidates: [],
   oncallOpShopPickupScheduleCandidates: [],
   countrysideOpShopPickupScheduleCandidates: [],

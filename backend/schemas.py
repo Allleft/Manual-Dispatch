@@ -37,6 +37,68 @@ class Order:
     status: str = "ACTIVE"
     product_lines: List[ProductDetailLine] = field(default_factory=list)
     estimated_distance_km_from_warehouse: Optional[float] = None
+    invoice_date: Optional[str] = None
+    auto_delivery_region: Optional[str] = None
+    auto_delivery_area: Optional[str] = None
+    delivery_area_override: Optional[str] = None
+    delivery_area: Optional[str] = None
+    delivery_area_source: str = "AUTO"
+
+
+@dataclass
+class DeliveryOrderLookupHistory:
+    run_sheet_id: str
+    dispatch_date: str
+    delivery_date: str
+    driver_id: str
+    driver_name_snapshot: str
+    vehicle_id: Optional[str]
+    vehicle_rego_snapshot: Optional[str]
+    status: str
+    execution_status: str
+    generated_at: str
+    saved_at: Optional[str]
+    closed_at: Optional[str]
+    closed_by_account_name: Optional[str]
+    row_id: str
+    trip_no: str
+    row_no: int
+    order_id_snapshot: Optional[str]
+    invoice_number_snapshot: Optional[str]
+    order_no_snapshot: Optional[str]
+    outcome: Optional[str] = None
+    reason_code: Optional[str] = None
+    note: Optional[str] = None
+    next_delivery_date: Optional[str] = None
+    recorded_at: Optional[str] = None
+    recorded_by_account_name: Optional[str] = None
+
+
+@dataclass
+class DeliveryOrderLookupAssignment:
+    dispatch_date: str
+    driver_id: str
+    driver_name: Optional[str]
+    trip_no: str
+
+
+@dataclass
+class DeliveryOrderStatusMatch:
+    order_id: str
+    current_status: str
+    status_label: str
+    order: Order
+    assignment: Optional[DeliveryOrderLookupAssignment]
+    active_run_sheet: Optional[DeliveryOrderLookupHistory]
+    latest_closeout: Optional[DeliveryOrderLookupHistory]
+    run_sheet_history: List[DeliveryOrderLookupHistory] = field(default_factory=list)
+
+
+@dataclass
+class DeliveryOrderStatusLookup:
+    invoice_number: str
+    match_count: int
+    orders: List[DeliveryOrderStatusMatch] = field(default_factory=list)
 
 
 @dataclass
@@ -83,6 +145,7 @@ class ManualDriverVehicleAssignment:
     delivery_date: str
     driver_id: str
     vehicle_id: str
+    trip_no: Optional[str] = None
 
 
 @dataclass
@@ -139,6 +202,7 @@ class OpShopPickupSchedule:
     default_driver_name_snapshot: Optional[str] = None
     pickup_category: str = "NORMAL"
     route_group_id: Optional[str] = None
+    regular_route_sequence: Optional[int] = None
 
 
 @dataclass
@@ -156,6 +220,7 @@ class OpShopPickupTask:
     notes: Optional[str]
     created_at: str
     updated_at: str
+    trip_sequence: Optional[int] = None
 
 
 @dataclass
@@ -219,6 +284,8 @@ class OpShopPickupBoardItem:
     pickup_category: str = "NORMAL"
     route_group_id: Optional[str] = None
     route_group_name: Optional[str] = None
+    regular_route_sequence: Optional[int] = None
+    trip_sequence: Optional[int] = None
 
 
 @dataclass
@@ -262,6 +329,9 @@ class OpShopWorkspacePickupItem:
     route_group_id: Optional[str]
     route_group_name: Optional[str]
     last_pickup_date: Optional[str] = None
+    assignment_lock_reason: Optional[str] = None
+    regular_route_sequence: Optional[int] = None
+    trip_sequence: Optional[int] = None
 
 
 @dataclass
@@ -281,6 +351,7 @@ class OpShopPickupScheduleCandidate:
     pickup_category: str = "NORMAL"
     route_group_id: Optional[str] = None
     route_group_name: Optional[str] = None
+    regular_route_sequence: Optional[int] = None
 
 
 @dataclass
@@ -313,6 +384,7 @@ class OpShopTemplate:
     pickup_category: str = "NORMAL"
     route_group_id: Optional[str] = None
     route_group_name: Optional[str] = None
+    regular_route_sequence: Optional[int] = None
 
 
 @dataclass
@@ -472,6 +544,7 @@ class DeliveryVehicleAssignmentLock:
     delivery_date: str
     driver_id: str
     run_sheet_id: str
+    trip_no: Optional[str] = None
 
 
 @dataclass
@@ -483,6 +556,7 @@ class DeliveryWorkspaceBoardResponse:
     assignments: List[ManualDispatchAssignment]
     driver_vehicle_assignments: List[ManualDriverVehicleAssignment]
     saved_vehicle_assignment_locks: List[DeliveryVehicleAssignmentLock]
+    legacy_driver_vehicle_assignments: List[ManualDriverVehicleAssignment] = field(default_factory=list)
 
 
 @dataclass
@@ -495,6 +569,7 @@ class DeliveryTripSummaryResponse:
     driver_vehicle_assignments: List[ManualDriverVehicleAssignment]
     saved_vehicle_assignment_locks: List[DeliveryVehicleAssignmentLock]
     dispatch_date: Optional[str] = None
+    legacy_driver_vehicle_assignments: List[ManualDriverVehicleAssignment] = field(default_factory=list)
 
 
 @dataclass
@@ -536,6 +611,7 @@ class DeliveryWorkspaceVehicleAssignmentRequest:
     delivery_date: Optional[str] = None
     driver_id: Optional[str] = None
     vehicle_id: Optional[str] = None
+    trip_no: Optional[str] = None
 
 
 @dataclass
@@ -543,6 +619,7 @@ class DeliveryWorkspaceVehicleClearRequest:
     dispatch_date: Optional[str] = None
     delivery_date: Optional[str] = None
     driver_id: Optional[str] = None
+    trip_no: Optional[str] = None
 
 
 @dataclass
@@ -555,6 +632,13 @@ class OpShopWorkspaceAssignmentBatchRequest:
 class OpShopWorkspaceUnassignPickupRequest:
     dispatch_date: Optional[str] = None
     pickup_task_id: Optional[str] = None
+
+
+@dataclass
+class OpShopCountrysideReorderRequest:
+    pickup_date: Optional[str] = None
+    driver_id: Optional[str] = None
+    ordered_pickup_task_ids: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -579,6 +663,7 @@ class AssignDriverVehicleRequest:
     driver_id: str
     vehicle_id: Optional[str] = None
     delivery_date: Optional[str] = None
+    trip_no: Optional[str] = None
 
 
 @dataclass
@@ -588,6 +673,7 @@ class ManualDriverVehicleClearResponse:
     delivery_date: Optional[str] = None
     vehicle_id: Optional[str] = None
     cleared: bool = True
+    trip_no: Optional[str] = None
 
 
 @dataclass
@@ -774,6 +860,7 @@ class DeliveryRunSheet:
     closeout_summary: DeliveryRunSheetCloseoutSummary = field(
         default_factory=DeliveryRunSheetCloseoutSummary
     )
+    trip_no: Optional[str] = None
 
 
 @dataclass
@@ -836,6 +923,7 @@ class UpdateOpShopPickupCollectionRowsRequest:
 
 @dataclass
 class GenerateDeliveryRunSheetRequest:
+    trip_no: str
     dispatch_date: Optional[str] = None
     delivery_date: Optional[str] = None
     driver_id: Optional[str] = None
@@ -910,6 +998,7 @@ class ResetOperatorPasswordRequest:
 @dataclass
 class CreateOrderRequest:
     invoice_number: Optional[str] = None
+    invoice_date: Optional[str] = None
     order_no: Optional[str] = None
     company_name: Optional[str] = None
     phone: Optional[str] = None
@@ -927,10 +1016,12 @@ class CreateOrderRequest:
     end_time: Optional[str] = None
     note: Optional[str] = None
     product_lines: Optional[List[dict]] = None
+    delivery_area: Optional[str] = None
 
 
 class UpdateOrderRequest(BaseModel):
     invoice_number: Optional[str] = None
+    invoice_date: Optional[str] = None
     order_no: Optional[str] = None
     company_name: Optional[str] = None
     phone: Optional[str] = None
@@ -974,6 +1065,11 @@ class AttacheInvoicePdfPreviewItem:
     end_time: Optional[str] = None
     note: Optional[str] = None
     product_lines: List[dict] = field(default_factory=list)
+    auto_delivery_region: Optional[str] = None
+    auto_delivery_area: Optional[str] = None
+    delivery_area_override: Optional[str] = None
+    delivery_area: Optional[str] = None
+    delivery_area_source: str = "AUTO"
     warnings: List[str] = field(default_factory=list)
     is_duplicate: bool = False
     importable: bool = True
@@ -986,6 +1082,28 @@ class AttacheInvoicePdfPreviewResponse:
 
 
 @dataclass
+class AttacheCurrentFuturePreviewItem(AttacheInvoicePdfPreviewItem):
+    terms_description: Optional[str] = None
+    outstanding_balance: Optional[float] = None
+    payment_eligibility: str = "UNKNOWN"
+    source: str = "attache-current-future"
+    issued_at: Optional[int] = None
+    expires_at: Optional[int] = None
+    eligibility_proof: Optional[str] = None
+
+
+@dataclass
+class AttacheCurrentFuturePreviewResponse:
+    from_date: str
+    rows: List[AttacheCurrentFuturePreviewItem]
+
+
+@dataclass
+class DirectAttacheInvoicePreviewRequest:
+    invoice_number: Optional[str] = None
+
+
+@dataclass
 class CommitAttacheInvoicePdfImportRow:
     row_id: Optional[str] = None
     source_filename: Optional[str] = None
@@ -993,6 +1111,7 @@ class CommitAttacheInvoicePdfImportRow:
     importable: bool = True
     is_duplicate: bool = False
     invoice_number: Optional[str] = None
+    invoice_date: Optional[str] = None
     order_no: Optional[str] = None
     company_name: Optional[str] = None
     phone: Optional[str] = None
@@ -1015,6 +1134,115 @@ class CommitAttacheInvoicePdfImportRow:
 @dataclass
 class CommitAttacheInvoicePdfImportRequest:
     rows: List[CommitAttacheInvoicePdfImportRow] = field(default_factory=list)
+
+
+@dataclass
+class CommitAttacheCurrentFutureImportRow(CommitAttacheInvoicePdfImportRow):
+    terms_description: Optional[str] = None
+    outstanding_balance: Optional[float] = None
+    customer_code: Optional[str] = None
+    source: Optional[str] = None
+    issued_at: Optional[int] = None
+    expires_at: Optional[int] = None
+    eligibility_proof: Optional[str] = None
+
+
+@dataclass
+class CommitAttacheCurrentFutureImportRequest:
+    rows: List[CommitAttacheCurrentFutureImportRow] = field(default_factory=list)
+    from_date: Optional[str] = None
+
+
+@dataclass
+class DeliveryDocketDocxPreviewItem:
+    row_id: str
+    source_filename: str
+    docket_number: Optional[str] = None
+    docket_reference: Optional[str] = None
+    delivery_mode: Optional[str] = None
+    delivery_state: Optional[str] = None
+    split_delivery_proof: Optional[str] = None
+    invoice_number: Optional[str] = None
+    invoice_date: Optional[str] = None
+    order_no: Optional[str] = None
+    company_name: Optional[str] = None
+    phone: Optional[str] = None
+    delivery_address: Optional[str] = None
+    suburb: Optional[str] = None
+    postcode: Optional[str] = None
+    delivery_date: Optional[str] = None
+    zone: Optional[str] = None
+    urgency: Optional[str] = "Normal"
+    preferred_driver_id: Optional[str] = None
+    pallet_quantity: int = 0
+    loose_bags_quantity: int = 0
+    carton_quantity: int = 0
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+    note: Optional[str] = None
+    product_lines: List[dict] = field(default_factory=list)
+    auto_delivery_region: Optional[str] = None
+    auto_delivery_area: Optional[str] = None
+    delivery_area_override: Optional[str] = None
+    delivery_area: Optional[str] = None
+    delivery_area_source: str = "AUTO"
+    warnings: List[str] = field(default_factory=list)
+    source_review_warnings: List[str] = field(default_factory=list)
+    is_duplicate: bool = False
+    importable: bool = True
+    selected: bool = True
+
+
+@dataclass
+class DeliveryDocketDocxPreviewResponse:
+    rows: List[DeliveryDocketDocxPreviewItem]
+
+
+@dataclass
+class CommitDeliveryDocketDocxImportRow:
+    row_id: Optional[str] = None
+    source_filename: Optional[str] = None
+    docket_number: Optional[str] = None
+    docket_reference: Optional[str] = None
+    delivery_mode: Optional[str] = None
+    split_delivery_proof: Optional[str] = None
+    selected: bool = True
+    importable: bool = True
+    is_duplicate: bool = False
+    invoice_number: Optional[str] = None
+    invoice_date: Optional[str] = None
+    order_no: Optional[str] = None
+    company_name: Optional[str] = None
+    phone: Optional[str] = None
+    delivery_address: Optional[str] = None
+    suburb: Optional[str] = None
+    postcode: Optional[str] = None
+    delivery_date: Optional[str] = None
+    zone: Optional[str] = None
+    urgency: Optional[str] = "Normal"
+    preferred_driver_id: Optional[str] = None
+    pallet_quantity: Optional[int] = 0
+    loose_bags_quantity: Optional[int] = 0
+    carton_quantity: Optional[int] = 0
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+    note: Optional[str] = None
+    product_lines: Optional[List[dict]] = None
+    source_review_warnings: List[str] = field(default_factory=list)
+
+
+class DeliveryAreaClassificationRequest(BaseModel):
+    suburb: Optional[str] = None
+    postcode: Optional[str] = None
+
+
+class UpdateDeliveryOrderAreaRequest(BaseModel):
+    delivery_area: Optional[str]
+
+
+@dataclass
+class CommitDeliveryDocketDocxImportRequest:
+    rows: List[CommitDeliveryDocketDocxImportRow] = field(default_factory=list)
 
 
 @dataclass

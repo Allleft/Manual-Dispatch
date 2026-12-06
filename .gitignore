@@ -13,6 +13,8 @@ venv/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+htmlcov/
 
 # Node
 node_modules/
@@ -24,6 +26,13 @@ pnpm-debug.log*
 # Build and cache output
 dist/
 build/
+/release/attache-bridge-windows-x64/
+/release/attache-bridge-windows-x64.zip
+# Operator-provided service binaries and generated encrypted deployment artifacts
+*.exe
+bridge-secrets.dpapi.json
+service-install.json
+/release/attache-bridge-service/
 .cache/
 coverage/
 outputs/
@@ -32,6 +41,11 @@ outputs/
 *.log
 *.tmp
 *.temp
+*.bak
+*.old
+*.orig
+*.rej
+*~
 data/logbook/
 agent.md
 AGENT.md

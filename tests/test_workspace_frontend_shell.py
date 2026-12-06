@@ -183,6 +183,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             "/api/manual-dispatch/delivery/orders",
             "/api/manual-dispatch/delivery/orders/import-attache-pdf-preview",
             "/api/manual-dispatch/delivery/orders/import-attache-pdf-commit",
+            "/api/manual-dispatch/delivery/orders/import-attache-direct-preview",
             "/api/manual-dispatch/delivery/run-sheets/generated",
             "/api/manual-dispatch/opshop/pickups/assignments/apply",
             "/api/manual-dispatch/opshop/pickups/assignments/unassign",
@@ -330,12 +331,13 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             "Add Pickup Task",
             "Apply Assignment Changes",
             "Add Order",
-            "Import Attache Invoices",
+            "Import Delivery Document",
             "Driver & Vehicle Specification",
             "Pickup workspace date",
             "Dispatch board date",
             "No Regular pickups are visible for this dispatch date.",
-            "No unassigned Delivery Orders are available.",
+            "No Orders in this area match the current filters.",
+            "No unassigned ${title} Orders.",
         ):
             self.assertIn(retained, source)
 
@@ -559,7 +561,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             "Notes",
             "Clear filters",
             "Add Order",
-            "Import Attache Invoices",
+            "Import Delivery Document",
             "Driver & Vehicle Specification",
             "Delivery Order",
             "General Information",
@@ -807,6 +809,175 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             """
         )
 
+    def test_countryside_new_forms_use_next_weekday_and_preserve_manual_or_persisted_dates(self):
+        date_utils_uri = (FRONTEND_ROOT / "js/utils/date-utils.js").as_uri()
+        self._run_frontend_module_script(
+            "js/actions/opshop-countryside-pickup-actions.js",
+            f"""
+            const dateUtils = await import({date_utils_uri!r});
+            const expected = dateUtils.getNextBusinessDayLocalDateString();
+            let renders = 0;
+            const state = {{
+              dispatchDate: "1999-01-01",
+              selectedCountrysideRouteGroupId: "ROUTE-1",
+              countrysideOpShopPickupAssignedDriverSelections: {{}},
+              countrysideOpShopPickupForm: {{}},
+              countrysideOpShopPickupFormMode: "",
+              countrysideOpShopPickupEditingTaskId: "",
+              countrysideOpShopPickupListError: "",
+              countrysideRouteManagementError: "",
+              isCountrysideOpShopPickupSaving: false,
+              isCountrysideRouteTemplateSaving: false,
+            }};
+            const actions = module.createCountrysideOpShopPickupActions({{
+              loadBoard: async () => {{}},
+              renderBoard: () => {{ renders += 1; }},
+              state,
+            }});
+
+            actions.startAddPickupTask();
+            if (state.countrysideOpShopPickupForm.pickup_date !== expected) {{
+              throw new Error("Add Pickup did not default to next weekday");
+            }}
+            actions.updatePickupTaskForm("pickup_date", "2030-04-11");
+            actions.updatePickupTaskForm("assigned_driver_id", "D001");
+            if (state.countrysideOpShopPickupForm.pickup_date !== "2030-04-11") {{
+              throw new Error("manual Add Pickup date was overwritten on rerender");
+            }}
+
+            actions.startCreatePickupFromRouteTemplate({{
+              schedule_id: "SCHEDULE-1",
+              route_group_id: "ROUTE-1",
+              default_driver_id: "D001",
+            }});
+            if (state.countrysideOpShopPickupForm.pickup_date !== expected) {{
+              throw new Error("route-template Create Pickup did not default to next weekday");
+            }}
+
+            actions.startEditPickupTask({{
+              pickup_task_id: "TASK-1",
+              pickup_date: "2031-05-12",
+              assigned_driver_id: "D001",
+              task_notes: "Existing",
+            }});
+            if (state.countrysideOpShopPickupForm.pickup_date !== "2031-05-12") {{
+              throw new Error("editing did not preserve persisted pickup_date");
+            }}
+            if (renders < 4) {{
+              throw new Error("form actions did not exercise rerenders");
+            }}
+            """,
+            setup='globalThis.window = { location: { protocol: "http:" } };',
+        )
+
+        self._run_workspace_actions_script(
+            f"""
+            const dateUtils = await import({date_utils_uri!r});
+            const expected = dateUtils.getNextBusinessDayLocalDateString();
+            const state = {{
+              countrysideRouteGroupDrafts: {{}},
+              opshopBoard: {{ opshop_pickups: [] }},
+            }};
+            const actions = createWorkspaceActions({{
+              state,
+              renderWorkspace: () => {{}},
+              api: {{}},
+            }});
+            actions.updateCountrysideRouteGroupDraft(
+              "ROUTE-1",
+              "assigned_driver_id",
+              "D001",
+            );
+            if (state.countrysideRouteGroupDrafts["ROUTE-1"].pickup_date !== expected) {{
+              throw new Error("workspace Route Group draft did not use next weekday");
+            }}
+            actions.updateCountrysideRouteGroupDraft(
+              "ROUTE-1",
+              "pickup_date",
+              "2032-06-14",
+            );
+            actions.updateCountrysideRouteGroupDraft("ROUTE-1", "notes", "Keep date");
+            if (state.countrysideRouteGroupDrafts["ROUTE-1"].pickup_date !== "2032-06-14") {{
+              throw new Error("workspace manual pickup date was overwritten");
+            }}
+            """,
+        )
+
+        countryside_actions = self._read(
+            "js/actions/opshop-countryside-pickup-actions.js"
+        )
+        countryside_renderer = self._read(
+            "js/render/opshop/opshop-countryside-renderer.js"
+        )
+        workspace_task_actions = self._read(
+            "js/actions/workspace/opshop-task-pool-actions.js"
+        )
+        for source in (
+            countryside_actions,
+            countryside_renderer,
+            workspace_task_actions,
+        ):
+            self.assertIn("getNextBusinessDayLocalDateString", source)
+
+    def test_attache_file_selection_accepts_30_and_rejects_31_without_preview(self):
+        self._run_delivery_attache_actions_script(
+            """
+            const state = {
+              workspaceRoute: "delivery/task-pool",
+              activeWorkspace: "delivery",
+              isLoggedIn: true,
+              authSessionVersion: 1,
+              dispatchDate: "2026-08-13",
+              deliveryAttacheImportState: {
+                isOpen: true, step: "files", files: [], rows: [], expandedRowIds: {},
+                error: "", success: "",
+              },
+            };
+            let previewCalls = 0;
+            const context = {
+              state,
+              renderWorkspace: () => {},
+              api: {
+                previewDeliveryAttacheInvoices: async (files) => {
+                  previewCalls += 1;
+                  return { rows: files.map((_file, index) => ({
+                    row_id: `ROW-${index}`, selected: true, importable: true, is_duplicate: false,
+                  })) };
+                },
+              },
+              deliveryAttachePreviewRequestVersion: 0,
+              actions: {},
+            };
+            context.actions.captureMutationContext = () => ({
+              route: state.workspaceRoute,
+              dispatchDate: state.dispatchDate,
+              activeWorkspace: state.activeWorkspace,
+              authSessionVersion: state.authSessionVersion,
+            });
+            context.actions.isDeliveryMutationCurrent = () => true;
+            const actions = createDeliveryAttacheActions(context);
+            const pdf = (index) => ({ name: `invoice-${index}.pdf`, type: "application/pdf" });
+
+            actions.updateDeliveryAttacheImportFiles(Array.from({ length: 30 }, (_item, index) => pdf(index)));
+            if (state.deliveryAttacheImportState.files.length !== 30 || state.deliveryAttacheImportState.error) {
+              throw new Error("exactly 30 Attaché files were not accepted");
+            }
+            await actions.previewDeliveryAttacheImport();
+            if (previewCalls !== 1 || state.deliveryAttacheImportState.rows.length !== 30) {
+              throw new Error("30-file Attaché preview did not use one batch request");
+            }
+
+            actions.updateDeliveryAttacheImportFiles(Array.from({ length: 31 }, (_item, index) => pdf(index)));
+            if (state.deliveryAttacheImportState.files.length !== 0
+                || state.deliveryAttacheImportState.rows.length !== 0
+                || state.deliveryAttacheImportState.error !== "You can import up to 30 files at a time.") {
+              throw new Error("31-file Attaché selection was not rejected as a whole batch");
+            }
+            await actions.previewDeliveryAttacheImport();
+            if (previewCalls !== 1) throw new Error("rejected Attaché batch reached Preview API");
+            """
+        )
+
     def test_attache_preview_is_invalidated_by_close_files_and_navigation(self):
         self._run_workspace_actions_script(
             """
@@ -922,8 +1093,8 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
         )[1].split("function createOrderCard", 1)[0]
         self.assertIn("Delivery Orders", panel_block)
         self.assertNotIn("Filter active unassigned Orders", panel_block)
-        self.assertLess(panel_block.index('"Add Order"'), panel_block.index('"Import Attache Invoices"'))
-        self.assertLess(panel_block.index('"Import Attache Invoices"'), panel_block.index('"Driver & Vehicle Specification"'))
+        self.assertLess(panel_block.index('"Add Order"'), panel_block.index('"Import Delivery Document"'))
+        self.assertLess(panel_block.index('"Import Delivery Document"'), panel_block.index('"Driver & Vehicle Specification"'))
         self.assertIn("createOrderAssignmentControls", self.delivery_renderer)
         self.assertIn('"Driver"', self.delivery_renderer)
         self.assertIn('"Trip"', self.delivery_renderer)
@@ -1558,7 +1729,10 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
               package_unit: "BAG10",
             };
             Object.entries(changes).forEach(([field, value]) => {
-              actions.updateDeliveryOrderProductLine("LINE-A", field, value);
+              const updated = actions.updateDeliveryOrderProductLine("LINE-A", field, value);
+              if (updated !== state.deliveryOrderForm) {
+                throw new Error("Product update did not return the current form");
+              }
             });
             const first = state.deliveryOrderForm.product_lines[0];
             const second = state.deliveryOrderForm.product_lines[1];
@@ -1571,20 +1745,26 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
               throw new Error("Stable row update changed a different product line");
             }
 
-            actions.addDeliveryOrderProductLine();
+            const addedForm = actions.addDeliveryOrderProductLine();
+            if (addedForm !== state.deliveryOrderForm) {
+              throw new Error("Add did not return the current form for the local editor");
+            }
             const added = state.deliveryOrderForm.product_lines.at(-1);
             if (!added._draft_id || state.deliveryOrderForm.product_lines.length !== 3) {
               throw new Error("Add Product Line did not create a stable draft row");
             }
-            actions.removeDeliveryOrderProductLine(added._draft_id);
+            const removedForm = actions.removeDeliveryOrderProductLine(added._draft_id);
+            if (removedForm !== state.deliveryOrderForm) {
+              throw new Error("Remove did not return the current form for the local editor");
+            }
             if (state.deliveryOrderForm.product_lines.length !== 2 ||
                 state.deliveryOrderForm.product_lines.some(
                   (line) => line._draft_id === added._draft_id
                 )) {
               throw new Error("Remove Product Line did not remove the stable draft row");
             }
-            if (renders !== 2) {
-              throw new Error("Add/remove render behavior changed");
+            if (renders !== 0) {
+              throw new Error("Product line change rerendered the Delivery workspace");
             }
             """
         )
@@ -1677,7 +1857,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
 
     def test_delivery_vehicle_selector_labels_and_duplicate_state_contract(self):
         vehicle_control = self.delivery_renderer.split(
-            "function createDriverVehicleControl", 1
+            "function createTripVehicleControl", 1
         )[1].split("function createTripPanel", 1)[0]
         vehicle_action = self.workspace_actions.split(
             "async function updateDeliveryVehicleSelection", 1
@@ -1743,8 +1923,8 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             const savedBoard = {{
               drivers,
               driver_vehicle_assignments: [
-                {{ delivery_date: "2026-06-29", driver_id: "B", vehicle_id: "V1" }},
-                {{ delivery_date: "2026-06-30", driver_id: "C", vehicle_id: "V1" }},
+                {{ delivery_date: "2026-06-29", driver_id: "B", trip_no: "trip1", vehicle_id: "V1" }},
+                {{ delivery_date: "2026-06-30", driver_id: "C", trip_no: "trip1", vehicle_id: "V1" }},
               ],
             }};
             const find = (board, claims, date, driver, vehicle) =>
@@ -1753,6 +1933,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
                 claims,
                 deliveryDate: date,
                 driverId: driver,
+                tripNo: "trip1",
                 vehicleId: vehicle,
               }});
 
@@ -1766,15 +1947,15 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             if (find(savedBoard, {{}}, "2026-06-28", "A", "V1").length) {{
               throw new Error("assignment on a different Delivery Date was blocked");
             }}
-            if (find(savedBoard, {{ "2026-06-29|B": {{ vehicle_id: "V2", sequence: 1 }} }}, "2026-06-29", "A", "V1").join(",") !== "Driver B") {{
+            if (find(savedBoard, {{ "2026-06-29|B|trip1": {{ vehicle_id: "V2", sequence: 1 }} }}, "2026-06-29", "A", "V1").join(",") !== "Driver B") {{
               throw new Error("unsaved replacement draft released a still-saved vehicle");
             }}
 
             const firstClaimWins = find(
               {{ drivers, driver_vehicle_assignments: [] }},
               {{
-                "2026-06-29|A": {{ vehicle_id: "V1", sequence: 1 }},
-                "2026-06-29|B": {{ vehicle_id: "V1", sequence: 2 }},
+                "2026-06-29|A|trip1": {{ vehicle_id: "V1", sequence: 1 }},
+                "2026-06-29|B|trip1": {{ vehicle_id: "V1", sequence: 2 }},
               }},
               "2026-06-29",
               "B",
@@ -1786,8 +1967,8 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             if (find(
               {{ drivers, driver_vehicle_assignments: [] }},
               {{
-                "2026-06-29|A": {{ vehicle_id: "V1", sequence: 1 }},
-                "2026-06-29|B": {{ vehicle_id: "V1", sequence: 2 }},
+                "2026-06-29|A|trip1": {{ vehicle_id: "V1", sequence: 1 }},
+                "2026-06-29|B|trip1": {{ vehicle_id: "V1", sequence: 2 }},
               }},
               "2026-06-29",
               "A",
@@ -1795,7 +1976,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             ).length) {{
               throw new Error("later claim incorrectly invalidated the first claimant");
             }}
-            if (find(savedBoard, {{ "2026-06-29|A": {{ vehicle_id: "V2", sequence: 1 }} }}, "2026-06-29", "A", "V2").length) {{
+            if (find(savedBoard, {{ "2026-06-29|A|trip1": {{ vehicle_id: "V2", sequence: 1 }} }}, "2026-06-29", "A", "V2").length) {{
               throw new Error("available replacement vehicle kept a stale conflict");
             }}
 
@@ -1803,8 +1984,8 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
               {{
                 drivers,
                 driver_vehicle_assignments: [
-                  {{ delivery_date: "2026-06-29", driver_id: "B", vehicle_id: "V1" }},
-                  {{ delivery_date: "2026-06-29", driver_id: "C", vehicle_id: "V1" }},
+                  {{ delivery_date: "2026-06-29", driver_id: "B", trip_no: "trip1", vehicle_id: "V1" }},
+                  {{ delivery_date: "2026-06-29", driver_id: "C", trip_no: "trip1", vehicle_id: "V1" }},
                 ],
               }},
               {{}},
@@ -1907,17 +2088,584 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
         )
         self.assertEqual(0, result.returncode, result.stderr or result.stdout)
 
+    def test_delivery_task_pool_sorts_urgent_then_oldest_invoice_date(self):
+        self._run_frontend_module_script(
+            "js/utils/delivery-order-priority-utils.js",
+            r"""
+            const orders = [
+              {
+                order_id: "A",
+                urgency: "Normal",
+                invoice_date: "2026-08-09",
+                delivery_date: "2026-08-15",
+              },
+              {
+                order_id: "B",
+                urgency: "Normal",
+                invoice_date: "2026-08-10",
+                delivery_date: "2026-08-14",
+              },
+              {
+                order_id: "C",
+                urgency: "Normal",
+                invoice_date: "2026-08-11",
+                delivery_date: "2026-08-13",
+              },
+              {
+                order_id: "D",
+                urgency: "Urgent",
+                invoice_date: "2026-08-12",
+                delivery_date: "2026-08-16",
+              },
+              {
+                order_id: "E",
+                urgency: "Normal",
+                invoice_date: null,
+                delivery_date: "2026-08-16",
+              },
+            ];
+            const sorted = module.sortDeliveryTaskPoolOrders(orders);
+            if (sorted.map((order) => order.order_id).join("") !== "DABCE") {
+              throw new Error(`Invoice date precedence failed: ${sorted.map((order) => order.order_id)}`);
+            }
+
+            const invalid = module.sortDeliveryTaskPoolOrders([
+              {
+                order_id: "VALID",
+                urgency: "Normal",
+                invoice_date: "2026-08-11",
+                delivery_date: "2026-08-20",
+              },
+              {
+                order_id: "INVALID",
+                urgency: "Normal",
+                invoice_date: "2026-02-30",
+                delivery_date: "2026-08-19",
+              },
+              {
+                order_id: "MISSING",
+                urgency: "Normal",
+                invoice_date: null,
+                delivery_date: "2026-08-18",
+              },
+            ]);
+            if (invalid[0].order_id !== "VALID") {
+              throw new Error("Invalid Invoice Date sorted ahead of a valid Invoice Date");
+            }
+            if (invalid.slice(1).map((order) => order.order_id).join("|") !== "MISSING|INVALID") {
+              throw new Error("Missing/invalid Invoice Dates did not use later deterministic tie-breakers");
+            }
+            """,
+        )
+
+    def test_delivery_search_typing_keeps_input_focus_caret_route_and_scroll(self):
+        task_pool_uri = (
+            FRONTEND_ROOT / "js/render/delivery/delivery-task-pool-renderer.js"
+        ).as_uri()
+        actions_uri = (FRONTEND_ROOT / "js/actions/workspace-actions.js").as_uri()
+        script = textwrap.dedent(
+            r"""
+            class FakeNode {
+              constructor(tagName, text = "") {
+                this.tagName = tagName;
+                this.nodeType = tagName === "#text" ? 3 : 1;
+                this.children = [];
+                this.parentNode = null;
+                this.attributes = {};
+                this.listeners = {};
+                this.dataset = {};
+                this.disabled = false;
+                this.hidden = false;
+                this.value = "";
+                this.type = "";
+                this.placeholder = "";
+                this.selectionStart = 0;
+                this.selectionEnd = 0;
+                this.scrollTop = 0;
+                this.scrollLeft = 0;
+                this._text = text;
+                this._className = "";
+                this.classList = {
+                  add: (...tokens) => {
+                    const classes = new Set(this._className.split(/\s+/).filter(Boolean));
+                    tokens.forEach((token) => classes.add(token));
+                    this._className = [...classes].join(" ");
+                  },
+                  contains: (token) => this._className.split(/\s+/).includes(token),
+                  toggle: (token, enabled) => {
+                    const classes = new Set(this._className.split(/\s+/).filter(Boolean));
+                    enabled ? classes.add(token) : classes.delete(token);
+                    this._className = [...classes].join(" ");
+                    return enabled;
+                  },
+                };
+              }
+              get className() { return this._className; }
+              set className(value) { this._className = String(value || ""); }
+              get textContent() {
+                return this._text + this.children.map((child) => child.textContent || "").join("");
+              }
+              set textContent(value) {
+                this._text = String(value ?? "");
+                this.children = [];
+              }
+              append(...children) {
+                children.forEach((child) => {
+                  if (child === null || child === undefined) return;
+                  child.parentNode = this;
+                  this.children.push(child);
+                });
+              }
+              setAttribute(name, value) { this.attributes[name] = String(value); }
+              addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
+              focus() { document.activeElement = this; }
+              setSelectionRange(start, end) {
+                this.selectionStart = start;
+                this.selectionEnd = end;
+              }
+              replaceWith(replacement) {
+                if (!this.parentNode) throw new Error("Cannot replace a detached node");
+                const index = this.parentNode.children.indexOf(this);
+                replacement.parentNode = this.parentNode;
+                this.parentNode.children[index] = replacement;
+                this.parentNode = null;
+              }
+              querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+              querySelectorAll(selector) {
+                const matches = [];
+                const visit = (node) => {
+                  const isClass = selector.startsWith(".");
+                  const matched = isClass
+                    ? node.classList?.contains(selector.slice(1))
+                    : String(node.tagName || "").toLowerCase() === selector.toLowerCase();
+                  if (matched) matches.push(node);
+                  node.children?.forEach(visit);
+                };
+                this.children.forEach(visit);
+                return matches;
+              }
+            }
+
+            const body = new FakeNode("body");
+            globalThis.document = {
+              activeElement: null,
+              body,
+              createElement: (tagName) => new FakeNode(tagName),
+              createElementNS: (_namespace, tagName) => new FakeNode(tagName),
+              createTextNode: (text) => new FakeNode("#text", String(text)),
+              querySelector: (selector) => body.querySelector(selector),
+            };
+            const scrollCalls = [];
+            globalThis.window = {
+              location: { protocol: "http:", hash: "" },
+              history: { pushState: () => {} },
+              scrollX: 17,
+              scrollY: 321,
+              scrollTo: (x, y) => {
+                scrollCalls.push([x, y]);
+                window.scrollX = x;
+                window.scrollY = y;
+              },
+            };
+            globalThis.requestAnimationFrame = (callback) => callback();
+
+            const { createDeliveryTaskPool } = await import("__TASK_POOL_URI__");
+            const { createWorkspaceActions } = await import("__ACTIONS_URI__");
+            const board = {
+              orders: [
+                {
+                  order_id: "TARGET",
+                  invoice_number: "185517",
+                  invoice_date: "2026-08-11",
+                  order_no: "32074",
+                  company_name: "Custom Performance Garage",
+                  phone: "",
+                  delivery_address: "1 Test Road",
+                  suburb: "Hallam",
+                  postcode: "3803",
+                  delivery_date: "2026-08-13",
+                  urgency: "Normal",
+                  pallet_quantity: 0,
+                  loose_bags_quantity: 5,
+                  carton_quantity: 0,
+                  product_lines: [],
+                },
+                {
+                  order_id: "OTHER",
+                  invoice_number: "299999",
+                  invoice_date: "2026-09-20",
+                  order_no: "OTHER",
+                  company_name: "Other Buyer",
+                  phone: "",
+                  delivery_address: "2 Test Road",
+                  suburb: "Seville",
+                  postcode: "9999",
+                  delivery_date: "2026-09-20",
+                  urgency: "Normal",
+                  pallet_quantity: 0,
+                  loose_bags_quantity: 0,
+                  carton_quantity: 0,
+                  product_lines: [],
+                },
+              ],
+              assignments: [],
+              drivers: [],
+            };
+            const state = {
+              isLoggedIn: true,
+              activeWorkspace: "delivery",
+              workspaceRoute: "delivery/task-pool",
+              dispatchDate: "2026-08-12",
+              deliveryBoard: board,
+              deliveryTaskPoolFilters: { search: "", delivery_date: "", urgency: "All" },
+              deliveryAssignmentDrafts: {},
+              deliveryBusyActionKeys: {},
+            };
+            let renders = 0;
+            let boardGets = 0;
+            const actions = createWorkspaceActions({
+              state,
+              renderWorkspace: () => {
+                renders += 1;
+                body.children = [];
+                document.activeElement = null;
+              },
+              api: {
+                getDeliveryWorkspaceBoard: async () => {
+                  boardGets += 1;
+                  return board;
+                },
+              },
+            });
+            body.append(createDeliveryTaskPool(board, state, actions));
+            const search = body.querySelectorAll("input")[0];
+            search.focus();
+
+            const typeText = (text) => {
+              for (const character of text) {
+                search.value += character;
+                search.setSelectionRange(search.value.length, search.value.length);
+                search.listeners.input[0]();
+                if (document.activeElement !== search) {
+                  throw new Error(`Search focus was lost after ${search.value}`);
+                }
+                if (search.selectionStart !== search.value.length
+                    || search.selectionEnd !== search.value.length) {
+                  throw new Error(`Search caret moved after ${search.value}`);
+                }
+                if (body.querySelectorAll("input")[0] !== search) {
+                  throw new Error(`Search input node was replaced after ${search.value}`);
+                }
+                const cards = body.querySelectorAll(".workspace-order-card");
+                if (cards.length !== 1 || !cards[0].textContent.includes("185517")) {
+                  throw new Error(`Live filtered results were stale after ${search.value}`);
+                }
+                const count = body.querySelector(".workspace-filter-count");
+                if (count.textContent !== "1 of 2 visible Orders") {
+                  throw new Error(`Visible metric was stale after ${search.value}: ${count.textContent}`);
+                }
+                if (state.deliveryTaskPoolFilters.search !== search.value) {
+                  throw new Error("Search state did not accumulate the input value");
+                }
+                if (state.workspaceRoute !== "delivery/task-pool") {
+                  throw new Error("Search changed the workspace route");
+                }
+                if (window.scrollX !== 17 || window.scrollY !== 321) {
+                  throw new Error("Search changed the page scroll position");
+                }
+              }
+            };
+
+            typeText("185517");
+            search.value = "";
+            search.setSelectionRange(0, 0);
+            search.listeners.input[0]();
+            typeText("custom performance");
+            if (renders !== 0) throw new Error(`Search broadly rendered ${renders} times`);
+            if (boardGets !== 0) throw new Error(`Search fetched the board ${boardGets} times`);
+            if (scrollCalls.some(([x, y]) => x !== 17 || y !== 321)) {
+              throw new Error("Search restored an incorrect scroll position");
+            }
+            """
+        ).replace("__TASK_POOL_URI__", task_pool_uri).replace(
+            "__ACTIONS_URI__", actions_uri
+        )
+        result = subprocess.run(
+            ["node", "--input-type=module", "--eval", script],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(0, result.returncode, result.stderr or result.stdout)
+
+    def test_delivery_invoice_date_is_visible_editable_searchable_and_mapped(self):
+        order_actions = self._read("js/actions/workspace/delivery-task-pool-actions.js")
+        order_modal = self._read("js/render/delivery/delivery-order-modal-renderer.js")
+        attache_modal = self._read("js/render/delivery/delivery-attache-modal-renderer.js")
+        task_pool = self._read("js/render/delivery/delivery-task-pool-renderer.js")
+
+        self.assertIn('invoice_date: order.invoice_date || ""', order_actions)
+        self.assertIn('invoice_date: form.invoice_date || null', order_actions)
+        self.assertIn('["Invoice Date", order.invoice_date]', order_modal)
+        self.assertIn('createBoundInput("Invoice Date"', order_modal)
+        self.assertIn('createInlineMeta("Invoice Date", row.invoice_date)', attache_modal)
+        self.assertIn('createInlineField("Invoice Date"', attache_modal)
+        self.assertIn('createChip(`Invoice Date:', task_pool)
+        search_block = task_pool.split("function deliveryOrderSearchText", 1)[1]
+        self.assertIn("order.invoice_date", search_block)
+
+    def test_attache_review_expand_collapse_preserves_scroll_state_and_summary_order(self):
+        renderer_uri = (
+            FRONTEND_ROOT / "js/render/delivery/delivery-attache-modal-renderer.js"
+        ).as_uri()
+        actions_uri = (
+            FRONTEND_ROOT / "js/actions/workspace/delivery-attache-actions.js"
+        ).as_uri()
+        script = textwrap.dedent(
+            r"""
+            class FakeNode {
+              constructor(tagName, text = "") {
+                this.tagName = tagName;
+                this.nodeType = tagName === "#text" ? 3 : 1;
+                this.children = [];
+                this.parentNode = null;
+                this.attributes = {};
+                this.listeners = {};
+                this.dataset = {};
+                this.disabled = false;
+                this.hidden = false;
+                this.checked = false;
+                this.value = "";
+                this.type = "";
+                this.scrollTop = 0;
+                this.scrollLeft = 0;
+                this._text = text;
+                this._className = "";
+                this.classList = {
+                  add: (...tokens) => {
+                    const classes = new Set(this._className.split(/\s+/).filter(Boolean));
+                    tokens.forEach((token) => classes.add(token));
+                    this._className = [...classes].join(" ");
+                  },
+                  contains: (token) => this._className.split(/\s+/).includes(token),
+                };
+              }
+              get className() { return this._className; }
+              set className(value) { this._className = String(value || ""); }
+              get textContent() {
+                return this._text + this.children.map((child) => child.textContent || "").join("");
+              }
+              set textContent(value) {
+                this._text = String(value ?? "");
+                this.children = [];
+              }
+              append(...children) {
+                children.forEach((child) => {
+                  if (child === null || child === undefined) return;
+                  child.parentNode = this;
+                  this.children.push(child);
+                });
+              }
+              setAttribute(name, value) { this.attributes[name] = String(value); }
+              getAttribute(name) { return this.attributes[name]; }
+              addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
+              focus(options) {
+                this.focusOptions = options;
+                document.activeElement = this;
+              }
+              matches(selector) {
+                if (selector.startsWith(".")) {
+                  return this.classList.contains(selector.slice(1));
+                }
+                return String(this.tagName || "").toLowerCase() === selector.toLowerCase();
+              }
+              closest(selector) {
+                let current = this;
+                while (current) {
+                  if (current.matches?.(selector)) return current;
+                  current = current.parentNode;
+                }
+                return null;
+              }
+              replaceWith(replacement) {
+                if (!this.parentNode) throw new Error("Cannot replace a detached node");
+                const index = this.parentNode.children.indexOf(this);
+                replacement.parentNode = this.parentNode;
+                this.parentNode.children[index] = replacement;
+                this.parentNode = null;
+              }
+              querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+              querySelectorAll(selector) {
+                const matches = [];
+                const visit = (node) => {
+                  if (node.matches?.(selector)) matches.push(node);
+                  node.children?.forEach(visit);
+                };
+                this.children.forEach(visit);
+                return matches;
+              }
+            }
+
+            const body = new FakeNode("body");
+            globalThis.document = {
+              activeElement: null,
+              body,
+              createElement: (tagName) => new FakeNode(tagName),
+              createElementNS: (_namespace, tagName) => new FakeNode(tagName),
+              createTextNode: (text) => new FakeNode("#text", String(text)),
+              createDocumentFragment: () => new FakeNode("#fragment"),
+            };
+
+            const { createAttacheReviewRow } = await import("__RENDERER_URI__");
+            const { createDeliveryAttacheActions } = await import("__ACTIONS_URI__");
+            const row = {
+              row_id: "TOTAL-TOOLS",
+              invoice_number: "185505",
+              invoice_date: "2026-08-11",
+              order_no: "129534",
+              company_name: "TOTAL TOOLS - DANDENONG",
+              phone: "9798 4533",
+              delivery_address: "221-232 GREENS ROAD",
+              suburb: "DANDENONG",
+              postcode: "3175",
+              delivery_date: "2026-08-14",
+              start_time: "",
+              end_time: "",
+              urgency: "Normal",
+              pallet_quantity: 1,
+              loose_bags_quantity: 0,
+              carton_quantity: 0,
+              product_lines: [],
+              warnings: [],
+              note: "",
+              selected: true,
+              importable: true,
+              is_duplicate: false,
+            };
+            const state = {
+              workspaceRoute: "delivery/task-pool",
+              deliveryAttacheImportState: {
+                isOpen: true,
+                step: "review",
+                rows: [row],
+                expandedRowIds: {},
+                search: "dandenong",
+                filter: "WARNING",
+              },
+            };
+            let renders = 0;
+            let boardGets = 0;
+            const actions = createDeliveryAttacheActions({
+              state,
+              renderWorkspace: () => { renders += 1; },
+              confirmAction: () => true,
+              navigateWorkspaceRoute: () => { throw new Error("Expand changed route"); },
+              api: {
+                getDeliveryWorkspaceBoard: async () => {
+                  boardGets += 1;
+                  return {};
+                },
+              },
+              actions: {},
+            });
+            const modalBody = new FakeNode("div");
+            modalBody.className = "workspace-modal-body";
+            const reviewList = new FakeNode("div");
+            reviewList.className = "workspace-attache-review-list";
+            reviewList.append(createAttacheReviewRow(
+              row,
+              state.deliveryAttacheImportState,
+              actions,
+            ));
+            modalBody.append(reviewList);
+            body.append(modalBody);
+            modalBody.scrollTop = 900;
+
+            let card = reviewList.children[0];
+            const labels = card.querySelectorAll(".workspace-inline-meta")
+              .map((item) => item.children[0].textContent);
+            const expectedLabels = [
+              "Invoice",
+              "Invoice Date",
+              "Order",
+              "Customer",
+              "Suburb",
+              "Delivery Area",
+              "Region",
+              "Delivery Date",
+              "Load",
+            ];
+            if (labels.join("|") !== expectedLabels.join("|")) {
+              throw new Error(`Collapsed summary order was ${labels.join("|")}`);
+            }
+
+            const click = (button) => button.listeners.click[0]({ stopPropagation: () => {} });
+            let toggle = card.querySelector("button");
+            toggle.focus();
+            click(toggle);
+            card = reviewList.children[0];
+            toggle = card.querySelector("button");
+            if (!state.deliveryAttacheImportState.expandedRowIds[row.row_id]) {
+              throw new Error("Expand did not update state");
+            }
+            if (!card.querySelector(".workspace-attache-expanded-editor")) {
+              throw new Error("Expand did not patch the review row");
+            }
+            if (modalBody.scrollTop !== 900) throw new Error("Expand reset modal scroll");
+            if (document.activeElement !== toggle) throw new Error("Expand lost logical focus");
+            if (!toggle.focusOptions?.preventScroll) {
+              throw new Error("Expand focus may scroll the modal");
+            }
+            if (!row.selected || state.deliveryAttacheImportState.search !== "dandenong"
+                || state.deliveryAttacheImportState.filter !== "WARNING") {
+              throw new Error("Expand lost review selection/filter state");
+            }
+            if (!state.deliveryAttacheImportState.isOpen) throw new Error("Expand closed modal");
+            if (state.workspaceRoute !== "delivery/task-pool") throw new Error("Expand changed route");
+
+            click(toggle);
+            card = reviewList.children[0];
+            toggle = card.querySelector("button");
+            if (state.deliveryAttacheImportState.expandedRowIds[row.row_id]) {
+              throw new Error("Collapse did not update state");
+            }
+            if (card.querySelector(".workspace-attache-expanded-editor")) {
+              throw new Error("Collapse did not patch the review row");
+            }
+            if (modalBody.scrollTop !== 900) throw new Error("Collapse reset modal scroll");
+            if (document.activeElement !== toggle) throw new Error("Collapse lost logical focus");
+            if (!toggle.focusOptions?.preventScroll) {
+              throw new Error("Collapse focus may scroll the modal");
+            }
+            if (renders !== 0) throw new Error(`Expand/Collapse broadly rendered ${renders} times`);
+            if (boardGets !== 0) throw new Error(`Expand/Collapse fetched board ${boardGets} times`);
+            """
+        ).replace("__RENDERER_URI__", renderer_uri).replace(
+            "__ACTIONS_URI__", actions_uri
+        )
+        result = subprocess.run(
+            ["node", "--input-type=module", "--eval", script],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(0, result.returncode, result.stderr or result.stdout)
+
     def test_delivery_task_pool_applies_priority_after_filters_and_urgent_styles(self):
         task_pool_block = self.delivery_renderer.split(
             "function createDeliveryTaskPool", 1
         )[1].split("function createDeliveryTaskPoolPanel", 1)[0]
         self.assertIn("sortDeliveryTaskPoolOrders(", task_pool_block)
-        self.assertIn("filterDeliveryTaskPoolOrders(unassignedOrders", task_pool_block)
+        self.assertIn("const filteredOrders = filterDeliveryTaskPoolOrders(", task_pool_block)
         self.assertIn(
-            "const filteredOrders = sortDeliveryTaskPoolOrders(\n"
-            "    filterDeliveryTaskPoolOrders(unassignedOrders",
+            "Object.entries(groups).map(([area, items]) => [\n"
+            "      area,\n"
+            "      sortDeliveryTaskPoolOrders(items)",
             task_pool_block,
         )
+        self.assertNotIn("const filteredOrders = sortDeliveryTaskPoolOrders(", task_pool_block)
         self.assertIn("normalizeDeliveryOrderUrgency(order.urgency)", self.delivery_renderer)
         self.assertIn("normalizeDeliveryOrderUrgency(urgency)", self.delivery_renderer)
         self.assertIn('card.classList.toggle("workspace-order-card-urgent", isUrgent)', self.delivery_renderer)
@@ -1977,7 +2725,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
               const updateBoard = (vehicleId) => ({
                 ...state.deliveryBoard,
                 driver_vehicle_assignments: vehicleId ? [{
-                  delivery_date: "2026-06-29", driver_id: "A", vehicle_id: vehicleId,
+                  delivery_date: "2026-06-29", driver_id: "A", trip_no: "trip1", vehicle_id: vehicleId,
                 }] : [],
               });
               const api = {
@@ -2000,13 +2748,13 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
                 },
               };
               const actions = createWorkspaceActions({ state, renderWorkspace: () => {}, api });
-              const first = actions.updateDeliveryVehicleSelection("2026-06-29", "A", "V1");
+              const first = actions.updateDeliveryVehicleSelection("2026-06-29", "A", "trip1", "V1");
               await Promise.resolve();
               const intermediate = actions.updateDeliveryVehicleSelection(
-                "2026-06-29", "A", "V2",
+                "2026-06-29", "A", "trip1", "V2",
               );
               const latest = actions.updateDeliveryVehicleSelection(
-                "2026-06-29", "A", latestVehicleId,
+                "2026-06-29", "A", "trip1", latestVehicleId,
               );
               if (writes.join(",") !== "V1") {
                 throw new Error("latest Vehicle write was sent before the first completed");
@@ -2068,6 +2816,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
                   dispatch_date: "2026-06-29",
                   delivery_date: "2026-06-29",
                   driver_id: "A",
+                  trip_no: "trip1",
                   vehicle_id: persistedVehicleId,
                 }] : [],
               });
@@ -2106,9 +2855,9 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
                 listDeliveryRunSheets: async () => [],
               };
               const actions = createWorkspaceActions({ state, renderWorkspace: () => {}, api });
-              const key = "2026-06-29|A";
+              const key = "2026-06-29|A|trip1";
 
-              const first = actions.updateDeliveryVehicleSelection("2026-06-29", "A", "V1");
+              const first = actions.updateDeliveryVehicleSelection("2026-06-29", "A", "trip1", "V1");
               await flush();
               if (writes.join(",") !== "V1" || !state.deliveryVehiclePendingKeys[key]) {
                 throw new Error("old V1 did not enter its physical and logical queues");
@@ -2131,7 +2880,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
               state.activeWorkspace = "delivery";
               await actions.loadWorkspaceRoute("delivery/trip-summary");
               const latest = actions.updateDeliveryVehicleSelection(
-                "2026-06-29", "A", finalVehicleId,
+                "2026-06-29", "A", "trip1", finalVehicleId,
               );
               if (state.deliveryVehicleDrafts[key] !== finalVehicleId) {
                 throw new Error("new route intent did not appear immediately");
@@ -2209,7 +2958,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
               orders: [], assignments: [],
               drivers: [{ driver_id: "A", name: "Driver A" }], vehicles: [],
               driver_vehicle_assignments: persistedVehicleId ? [{
-                delivery_date: "2026-06-29", driver_id: "A", vehicle_id: persistedVehicleId,
+                delivery_date: "2026-06-29", driver_id: "A", trip_no: "trip1", vehicle_id: persistedVehicleId,
               }] : [],
             });
             const state = {
@@ -2230,15 +2979,15 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
               },
             };
             const actions = createWorkspaceActions({ state, renderWorkspace: () => {}, api });
-            const oldWrite = actions.updateDeliveryVehicleSelection("2026-06-29", "A", "V1");
+            const oldWrite = actions.updateDeliveryVehicleSelection("2026-06-29", "A", "trip1", "V1");
             await flush();
             state.isLoggedIn = false;
             actions.resetDeliveryVehicleTransientState();
             state.isLoggedIn = true;
             state.workspaceRoute = "delivery/trip-summary";
             state.activeWorkspace = "delivery";
-            const newWrite = actions.updateDeliveryVehicleSelection("2026-06-29", "A", "V2");
-            if (state.deliveryVehicleDrafts["2026-06-29|A"] !== "V2") {
+            const newWrite = actions.updateDeliveryVehicleSelection("2026-06-29", "A", "trip1", "V2");
+            if (state.deliveryVehicleDrafts["2026-06-29|A|trip1"] !== "V2") {
               throw new Error("new login did not own the current Vehicle draft");
             }
             firstGate.resolve();
@@ -2249,7 +2998,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             if (state.deliveryBoard.driver_vehicle_assignments.length) {
               throw new Error("old login response overwrote the new session board");
             }
-            if (!state.deliveryVehiclePendingKeys["2026-06-29|A"]) {
+            if (!state.deliveryVehiclePendingKeys["2026-06-29|A|trip1"]) {
               throw new Error("old login finalizer removed new login pending state");
             }
             secondGate.resolve();
@@ -2277,6 +3026,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
                 dispatch_date: "2026-06-29",
                 delivery_date: "2026-06-29",
                 driver_id: "A",
+                trip_no: "trip1",
                 vehicle_id: persistedVehicleId,
               }] : [],
             });
@@ -2301,9 +3051,9 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
               listDeliveryRunSheetsByDeliveryDate: async () => [],
             };
             const actions = createWorkspaceActions({ state, renderWorkspace: () => {}, api });
-            const pending = actions.updateDeliveryVehicleSelection("2026-06-29", "A", "V1");
+            const pending = actions.updateDeliveryVehicleSelection("2026-06-29", "A", "trip1", "V1");
             await Promise.resolve();
-            if (!state.deliveryVehiclePendingKeys["2026-06-29|A"]) {
+            if (!state.deliveryVehiclePendingKeys["2026-06-29|A|trip1"]) {
               throw new Error("Vehicle write was not pending before route exit");
             }
 
@@ -2331,6 +3081,193 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             await actions.loadWorkspaceRoute("delivery/trip-summary");
             if (state.deliveryTripSummaryBoard.driver_vehicle_assignments[0]?.vehicle_id !== "V1") {
               throw new Error("Trip Summary did not reload the persisted scoped board state");
+            }
+            """
+        )
+
+    def test_edit_delivery_order_restores_task_pool_scroll_after_authoritative_reload(self):
+        save_block = self.workspace_actions.split(
+            "async function saveDeliveryOrderForm", 1
+        )[1].split("async function cancelActiveDeliveryOrder", 1)[0]
+        self.assertIn("captureWindowScroll", save_block)
+        self.assertIn("restoreWindowScroll", save_block)
+        self.assertIn("await loadDeliveryRoute(context.route)", save_block)
+        self.assertIn('{ preserveScroll: mode === "edit" }', save_block)
+        self.assertNotIn("scrollTo(0", save_block)
+        self.assertNotIn("window.location.reload", save_block)
+
+        self._run_workspace_actions_script(
+            """
+            window.requestAnimationFrame = (callback) => callback();
+
+            function orderForm() {
+              return {
+                invoice_number: "185900",
+                invoice_date: "2026-08-20",
+                order_no: "PO-1",
+                company_name: "EDIT CUSTOMER",
+                phone: "",
+                delivery_address: "1 TEST ROAD",
+                suburb: "RICHMOND",
+                postcode: "3121",
+                delivery_date: "2026-08-24",
+                start_time: "",
+                end_time: "",
+                zone: "",
+                urgency: "Normal",
+                preferred_driver_id: "",
+                pallet_quantity: "1",
+                loose_bags_quantity: "0",
+                carton_quantity: "0",
+                note: "reviewed",
+                product_lines: [],
+                delivery_area_known: true,
+                delivery_area_selection: "LOCAL",
+                delivery_area_classification_pending: false,
+                delivery_area_classification_error: "",
+              };
+            }
+
+            function stateFor(mode) {
+              return {
+                isLoggedIn: true,
+                authSessionVersion: 7,
+                workspaceRoute: "delivery/task-pool",
+                activeWorkspace: "delivery",
+                dispatchDate: "2026-08-21",
+                deliveryTripSummaryDate: "2026-08-24",
+                deliveryBoard: {
+                  orders: [{ order_id: "ORDER-1", delivery_date: "2026-08-24" }],
+                  assignments: [], drivers: [], vehicles: [],
+                  driver_vehicle_assignments: [],
+                },
+                deliveryActionError: "",
+                deliveryBusyActionKeys: {},
+                deliveryAssignmentDrafts: {
+                  "ORDER-1": { driver_id: "DRIVER-A", trip_no: "trip1" },
+                },
+                deliveryVehicleDrafts: {}, deliveryVehicleClaims: {},
+                deliveryVehicleErrors: {}, deliveryVehiclePendingKeys: {},
+                deliveryOrderDetailId: mode === "edit" ? "ORDER-1" : "",
+                deliveryOrderDetailReadOnly: false,
+                deliveryOrderFormMode: mode,
+                deliveryOrderForm: orderForm(),
+                deliveryOrderModalError: "",
+                deliveryTaskPoolFilters: {
+                  search: "RICHMOND", delivery_date: "2026-08-24", urgency: "Normal",
+                },
+              };
+            }
+
+            const editState = stateFor("edit");
+            const editEvents = [];
+            let editWrites = 0;
+            let editBoardGets = 0;
+            window.scrollX = 18;
+            window.scrollY = 640;
+            window.scrollTo = (x, y) => {
+              window.scrollX = x;
+              window.scrollY = y;
+              editEvents.push(`scroll:${x},${y}`);
+            };
+            const editApi = {
+              updateDeliveryOrder: async () => {
+                editWrites += 1;
+                editEvents.push("patch");
+              },
+              getDeliveryWorkspaceBoard: async () => {
+                editBoardGets += 1;
+                editEvents.push("board-get");
+                return {
+                  ...editState.deliveryBoard,
+                  orders: [{ order_id: "ORDER-1", delivery_date: "2026-08-24" }],
+                };
+              },
+            };
+            const editActions = createWorkspaceActions({
+              state: editState,
+              api: editApi,
+              renderWorkspace: () => {
+                editEvents.push("render");
+                if (!editState.deliveryOrderFormMode) {
+                  window.scrollX = 0;
+                  window.scrollY = 0;
+                }
+              },
+            });
+
+            await editActions.saveDeliveryOrderForm();
+            if (editWrites !== 1 || editBoardGets !== 1) {
+              throw new Error("Edit save did not perform PATCH plus one authoritative board GET");
+            }
+            if (editState.deliveryOrderFormMode || editState.deliveryOrderDetailId) {
+              throw new Error("successful Edit save did not close the modal");
+            }
+            if (window.scrollX !== 18 || window.scrollY !== 640) {
+              throw new Error(`Edit save restored ${window.scrollX},${window.scrollY} instead of 18,640`);
+            }
+            if (editEvents.at(-1) !== "scroll:18,640") {
+              throw new Error(`Edit scroll restored before the final render: ${editEvents.join("|")}`);
+            }
+            if (editState.workspaceRoute !== "delivery/task-pool") {
+              throw new Error("Edit save changed workspace routing");
+            }
+            if (editState.deliveryTaskPoolFilters.search !== "RICHMOND") {
+              throw new Error("Edit save cleared Task Pool filters");
+            }
+            if (editState.deliveryAssignmentDrafts["ORDER-1"]?.driver_id !== "DRIVER-A") {
+              throw new Error("Edit save lost the current assignment draft");
+            }
+
+            const failureState = stateFor("edit");
+            let failureBoardGets = 0;
+            const failureActions = createWorkspaceActions({
+              state: failureState,
+              renderWorkspace: () => {},
+              api: {
+                updateDeliveryOrder: async () => { throw new Error("save failed"); },
+                getDeliveryWorkspaceBoard: async () => { failureBoardGets += 1; },
+              },
+            });
+            await failureActions.saveDeliveryOrderForm();
+            if (
+              failureState.deliveryOrderFormMode !== "edit"
+              || failureState.deliveryOrderDetailId !== "ORDER-1"
+              || failureState.deliveryOrderForm.company_name !== "EDIT CUSTOMER"
+            ) {
+              throw new Error("failed Edit save did not retain the modal and form");
+            }
+            if (!failureState.deliveryOrderModalError.includes("save failed")) {
+              throw new Error("failed Edit save did not retain the API error");
+            }
+            if (failureBoardGets !== 0) {
+              throw new Error("failed Edit save reloaded the Delivery board");
+            }
+
+            const addState = stateFor("add");
+            let addWrites = 0;
+            let addBoardGets = 0;
+            const addScrolls = [];
+            window.scrollX = 30;
+            window.scrollY = 800;
+            window.scrollTo = (x, y) => addScrolls.push([x, y]);
+            const addActions = createWorkspaceActions({
+              state: addState,
+              renderWorkspace: () => {},
+              api: {
+                createDeliveryOrder: async () => { addWrites += 1; },
+                getDeliveryWorkspaceBoard: async () => {
+                  addBoardGets += 1;
+                  return addState.deliveryBoard;
+                },
+              },
+            });
+            await addActions.saveDeliveryOrderForm();
+            if (addWrites !== 1 || addBoardGets !== 1 || addState.deliveryOrderFormMode) {
+              throw new Error("Add Order success semantics changed");
+            }
+            if (addScrolls.length) {
+              throw new Error("Add Order unexpectedly adopted Edit scroll restoration");
             }
             """
         )
@@ -2441,8 +3378,8 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
               },
             };
             const actions = createWorkspaceActions({ state, renderWorkspace: () => {}, api });
-            const first = actions.updateDeliveryVehicleSelection("2026-06-29", "A", "V1");
-            const second = actions.updateDeliveryVehicleSelection("2026-06-29", "B", "V2");
+            const first = actions.updateDeliveryVehicleSelection("2026-06-29", "A", "trip1", "V1");
+            const second = actions.updateDeliveryVehicleSelection("2026-06-29", "B", "trip1", "V2");
             await Promise.resolve();
             if (maxActiveWrites !== 2) {
               throw new Error("different Driver Vehicle queues did not run independently");
@@ -2450,14 +3387,14 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             responses.B.resolve({
               ...state.deliveryBoard,
               driver_vehicle_assignments: [{
-                delivery_date: "2026-06-29", driver_id: "B", vehicle_id: "V2",
+                delivery_date: "2026-06-29", driver_id: "B", trip_no: "trip1", vehicle_id: "V2",
               }],
             });
             await Promise.resolve();
             responses.A.resolve({
               ...state.deliveryBoard,
               driver_vehicle_assignments: [{
-                delivery_date: "2026-06-29", driver_id: "A", vehicle_id: "V1",
+                delivery_date: "2026-06-29", driver_id: "A", trip_no: "trip1", vehicle_id: "V1",
               }],
             });
             await Promise.all([first, second]);
@@ -2591,6 +3528,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
                   driver_vehicle_assignments: [{
                     delivery_date: payload.delivery_date,
                     driver_id: payload.driver_id,
+                    trip_no: "trip1",
                     vehicle_id: payload.vehicle_id,
                   }],
                 };
@@ -2606,18 +3544,18 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
               api,
             });
 
-            const first = actions.updateDeliveryVehicleSelection("2026-06-29", "A", "V1");
+            const first = actions.updateDeliveryVehicleSelection("2026-06-29", "A", "trip1", "V1");
             await Promise.resolve();
-            await actions.updateDeliveryVehicleSelection("2026-06-29", "B", "V1");
+            await actions.updateDeliveryVehicleSelection("2026-06-29", "B", "trip1", "V1");
             if (assignCalls !== 1) {
               throw new Error("later duplicate claimant reached the scoped API");
             }
-            if (state.deliveryVehicleDrafts["2026-06-29|A"] !== "V1" ||
-                state.deliveryVehicleDrafts["2026-06-29|B"] !== "V1") {
+            if (state.deliveryVehicleDrafts["2026-06-29|A|trip1"] !== "V1" ||
+                state.deliveryVehicleDrafts["2026-06-29|B|trip1"] !== "V1") {
               throw new Error("first or later local claimant was not preserved");
             }
-            if (!state.deliveryVehiclePendingKeys["2026-06-29|A"] ||
-                state.deliveryVehiclePendingKeys["2026-06-29|B"]) {
+            if (!state.deliveryVehiclePendingKeys["2026-06-29|A|trip1"] ||
+                state.deliveryVehiclePendingKeys["2026-06-29|B|trip1"]) {
               throw new Error("automatic save did not isolate busy state to the affected Driver");
             }
 
@@ -2626,6 +3564,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
               driver_vehicle_assignments: [{
                 delivery_date: "2026-06-29",
                 driver_id: "A",
+                trip_no: "trip1",
                 vehicle_id: "V1",
               }],
             });
@@ -2634,7 +3573,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
               throw new Error("first claimant was not saved");
             }
 
-            await actions.updateDeliveryVehicleSelection("2026-06-29", "A", "");
+            await actions.updateDeliveryVehicleSelection("2026-06-29", "A", "trip1", "");
             await Promise.resolve();
             await Promise.resolve();
             if (clearCalls !== 1) {
@@ -2686,6 +3625,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
                   driver_vehicle_assignments: [{
                     delivery_date: payload.delivery_date,
                     driver_id: payload.driver_id,
+                    trip_no: "trip1",
                     vehicle_id: payload.vehicle_id,
                   }],
                 };
@@ -2693,16 +3633,16 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             };
             const actions = createWorkspaceActions({ state, renderWorkspace: () => {}, api });
 
-            await actions.updateDeliveryVehicleSelection("2026-06-29", "A", "V1");
-            if (state.deliveryVehicleDrafts["2026-06-29|A"] !== "V1") {
+            await actions.updateDeliveryVehicleSelection("2026-06-29", "A", "trip1", "V1");
+            if (state.deliveryVehicleDrafts["2026-06-29|A|trip1"] !== "V1") {
               throw new Error("backend conflict silently reverted the attempted selection");
             }
-            if (!state.deliveryVehicleErrors["2026-06-29|A"].includes("Driver B")) {
+            if (!state.deliveryVehicleErrors["2026-06-29|A|trip1"].includes("Driver B")) {
               throw new Error("backend conflict was not stored as an inline field error");
             }
 
-            await actions.updateDeliveryVehicleSelection("2026-06-29", "A", "V2");
-            if (assignCalls !== 2 || state.deliveryVehicleErrors["2026-06-29|A"]) {
+            await actions.updateDeliveryVehicleSelection("2026-06-29", "A", "trip1", "V2");
+            if (assignCalls !== 2 || state.deliveryVehicleErrors["2026-06-29|A|trip1"]) {
               throw new Error("available replacement did not clear the warning and auto-save");
             }
             """
@@ -2740,11 +3680,20 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             const assignedPayloads = [];
             const generatedPayloads = [];
             const navigatedRoutes = [];
+            let tripSummaryLoads = 0;
             const api = {
               getWorkspaceMigrationStatus: async () => ({}),
               getDeliveryWorkspaceBoard: async () => state.deliveryBoard,
+              getDeliveryTripSummary: async ({ deliveryDate }) => {
+                tripSummaryLoads += 1;
+                return { ...state.deliveryBoard, delivery_date: deliveryDate };
+              },
               getOpShopWorkspaceBoard: async () => state.opshopBoard,
               listDeliveryRunSheets: async () => [],
+              listDeliveryRunSheetsByDeliveryDate: async (deliveryDate) =>
+                generatedPayloads.length
+                  ? [{ run_sheet_id: "DRS-1", delivery_date: deliveryDate, status: "GENERATED" }]
+                  : [],
               listOpShopPickupCollections: async () => [],
               assignDeliveryWorkspaceOrder: async (payload) => {
                 assignedPayloads.push(payload);
@@ -2767,7 +3716,8 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
               },
             });
 
-            actions.updateDeliveryTripSummaryDate("2026-06-22");
+            window.location.hash = "#delivery/trip-summary";
+            await actions.updateDeliveryTripSummaryDate("2026-06-22");
             if (state.deliveryTripSummaryDate !== "2026-06-22") {
               throw new Error("Trip Summary rejected historical delivery date");
             }
@@ -2792,6 +3742,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             }
 
             actions.generateDeliveryRunSheet({
+              trip_no: "trip1",
               delivery_date: "2026-06-22",
               driver_id: "D001",
               driver_name: "Driver One",
@@ -2804,21 +3755,33 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             await actions.confirmGenerateDeliveryRunSheet();
             if (generatedPayloads[0].dispatch_date !== "2026-06-24" ||
                 generatedPayloads[0].delivery_date !== "2026-06-22" ||
-                generatedPayloads[0].driver_id !== "D001") {
+                generatedPayloads[0].driver_id !== "D001" || generatedPayloads[0].trip_no !== "trip1") {
               throw new Error("Generate Run Sheet payload was not scoped correctly");
             }
-            if (state.workspaceRoute !== "delivery/run-sheet" ||
-                window.location.hash !== "#delivery/run-sheet" ||
-                navigatedRoutes.join(",") !== "delivery/run-sheet") {
-              throw new Error("Generate did not navigate to Delivery Run Sheets");
+            if (state.workspaceRoute !== "delivery/trip-summary" ||
+                window.location.hash !== "#delivery/trip-summary" ||
+                navigatedRoutes.length !== 0) {
+              throw new Error("Generate left Trip Summary or changed its browser route");
             }
+            if (state.deliveryTripSummaryDate !== "2026-06-22" || tripSummaryLoads !== 1) {
+              throw new Error("Generate reloaded and reset the sibling Trip Summary state");
+            }
+            if (state.deliveryGenerationConfirmation !== null ||
+                state.deliveryTripSummaryRunSheets[0]?.run_sheet_id !== "DRS-1") {
+              throw new Error("Generate did not close confirmation and expose the generated sheet");
+            }
+
             """
+        )
+        self.assertIn(
+            '{ route: "delivery/run-sheet", label: "Run Sheets" }',
+            self.delivery_renderer,
         )
 
     def test_delivery_generate_ignores_dispatch_changes_but_rejects_stale_routes(self):
         self._run_workspace_actions_script(
             """
-            async function runScenario(mutator, shouldNavigate) {
+            async function runScenario(mutator, shouldMerge) {
               const state = {
                 isLoggedIn: true,
                 workspaceRoute: "delivery/trip-summary",
@@ -2839,10 +3802,16 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
                 countrysideRouteGroupDrafts: {},
               };
               let resolveGenerate;
+              let tripSummaryLoads = 0;
               const api = {
                 createGeneratedDeliveryRunSheet: async () => new Promise((resolve) => {
                   resolveGenerate = () => resolve({ run_sheet_id: "DRS-1" });
                 }),
+                getDeliveryTripSummary: async () => {
+                  tripSummaryLoads += 1;
+                  return state.deliveryBoard;
+                },
+                listDeliveryRunSheetsByDeliveryDate: async () => [{ run_sheet_id: "DRS-1" }],
               };
               const navigatedRoutes = [];
               const actions = createWorkspaceActions({
@@ -2855,6 +3824,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
                 },
               });
               actions.generateDeliveryRunSheet({
+                trip_no: "trip1",
                 delivery_date: "2026-06-24",
                 driver_id: "D001",
                 driver_name: "Driver One",
@@ -2862,14 +3832,18 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
                 totals: {},
               });
               const pending = actions.confirmGenerateDeliveryRunSheet();
+              await new Promise(resolve => setImmediate(resolve));
               mutator(state);
               resolveGenerate();
               await pending;
-              if (shouldNavigate && navigatedRoutes.join(",") !== "delivery/run-sheet") {
+              if (navigatedRoutes.length !== 0) {
+                throw new Error("Generate response navigated unexpectedly");
+              }
+              if (shouldMerge && state.deliveryTripSummaryRunSheets?.[0]?.run_sheet_id !== "DRS-1") {
                 throw new Error("Dispatch-only change incorrectly made Generate stale");
               }
-              if (!shouldNavigate && navigatedRoutes.length !== 0) {
-                throw new Error("Stale route Generate response navigated unexpectedly");
+              if (tripSummaryLoads !== 0 || (!shouldMerge && state.deliveryTripSummaryRunSheets?.length)) {
+                throw new Error("Stale route Generate response reloaded an obsolete route");
               }
             }
 
@@ -2916,6 +3890,10 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
                   deliveryCalls += 1;
                   return deliveryGate.promise;
                 },
+                getDeliveryTripSummary: async () => deliveryState.deliveryBoard,
+                listDeliveryRunSheetsByDeliveryDate: async () => [
+                  { run_sheet_id: "DRS-1", status: "GENERATED" },
+                ],
               },
               navigateWorkspaceRoute: (route) => {
                 deliveryRoutes.push(route);
@@ -2923,6 +3901,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
               },
             });
             const deliveryCandidate = {
+              trip_no: "trip1",
               delivery_date: "2026-07-06", driver_id: "D003",
               driver_name: "John Georgiadis",
               orders: [{ order_id: "ORDER-1", order_number: "1001" }],
@@ -2939,6 +3918,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             deliveryActions.generateDeliveryRunSheet(deliveryCandidate);
             const firstDeliveryConfirm = deliveryActions.confirmGenerateDeliveryRunSheet();
             const secondDeliveryConfirm = deliveryActions.confirmGenerateDeliveryRunSheet();
+            await new Promise(resolve => setImmediate(resolve));
             if (deliveryCalls !== 1) {
               throw new Error(`Delivery rapid confirm made ${deliveryCalls} API calls`);
             }
@@ -2948,18 +3928,22 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             }
             deliveryGate.resolve({ run_sheet_id: "DRS-1" });
             await Promise.all([firstDeliveryConfirm, secondDeliveryConfirm]);
-            if (deliveryRoutes.join(",") !== "delivery/run-sheet") {
-              throw new Error("Delivery confirmed Generate did not continue existing navigation");
+            if (deliveryRoutes.length !== 0
+                || deliveryState.workspaceRoute !== "delivery/trip-summary"
+                || deliveryState.deliveryGenerationConfirmation !== null
+                || deliveryState.deliveryTripSummaryRunSheets[0]?.run_sheet_id !== "DRS-1") {
+              throw new Error("Delivery confirmed Generate did not stay and reload Trip Summary");
             }
 
             const opshopGate = deferred();
             let opshopCalls = 0;
+            let opshopPayload = null;
             const opshopState = {
               isLoggedIn: true,
               workspaceRoute: "opshop/trip-summary",
               activeWorkspace: "opshop",
-              dispatchDate: "2026-07-06",
-              opshopTripSummaryDate: "2026-07-06",
+              dispatchDate: "2026-08-17",
+              opshopTripSummaryDate: "2026-08-18",
               opshopBoard: { opshop_pickups: [], countryside_route_groups: [] },
               opshopPickupCollections: [],
               opshopActionError: "", opshopBusyActionKeys: {},
@@ -2971,8 +3955,9 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
               state: opshopState,
               renderWorkspace: () => {},
               api: {
-                createGeneratedOpShopPickupCollection: async () => {
+                createGeneratedOpShopPickupCollection: async (payload) => {
                   opshopCalls += 1;
+                  opshopPayload = payload;
                   return opshopGate.promise;
                 },
                 getOpShopWorkspaceBoard: async () => opshopState.opshopBoard,
@@ -2982,11 +3967,11 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             const pickups = Array.from({ length: 5 }, (_, index) => ({
               pickup_task_id: `P-${index + 1}`,
               opshop_name: `Regular ${index + 1}`,
-              pickup_date: "2026-07-06",
+              pickup_date: "2026-08-18",
               run_type: "REGULAR",
             }));
             const opshopCandidate = {
-              pickup_date: "2026-07-06", driver_id: "D003",
+              pickup_date: "2026-08-18", driver_id: "D003",
               driver_name: "John Georgiadis", pickups,
               regular_count: 5, oncall_count: 0, countryside_count: 0,
             };
@@ -3003,6 +3988,11 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             const secondOpShopConfirm = opshopActions.confirmGenerateOpShopPickupCollection();
             if (opshopCalls !== 1) {
               throw new Error(`OP SHOP rapid confirm made ${opshopCalls} API calls`);
+            }
+            if (opshopPayload.dispatch_date !== "2026-08-17"
+                || opshopPayload.pickup_date !== "2026-08-18"
+                || opshopPayload.driver_id !== "D003") {
+              throw new Error(`OP SHOP Generate payload lost Dispatch Date: ${JSON.stringify(opshopPayload)}`);
             }
             opshopActions.closeOpShopGenerationConfirmation();
             if (!opshopState.opshopGenerationConfirmation) {
@@ -3067,6 +4057,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
               api: { createGeneratedDeliveryRunSheet: async () => { throw new Error("Delivery changed"); } },
             });
             deliveryActions.generateDeliveryRunSheet({
+              trip_no: "trip1",
               delivery_date: "2026-07-06", driver_id: "D003",
               driver_name: "John", orders: [{ order_id: "O-1" }], totals: {},
             });
@@ -3231,6 +4222,307 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
         self.assertRegex(
             self.styles,
             r"\.workspace-regular-pickup-list \.opshop-date-card-list\[hidden\]\s*\{\s*display: none;\s*\}",
+        )
+
+    def test_oncall_task_pool_uses_shared_date_groups_and_compact_rows(self):
+        oncall_renderer = self._read("js/render/opshop/opshop-oncall-renderer.js")
+        task_pool_renderer = self._read(
+            "js/render/opshop/opshop-task-pool-renderer.js"
+        )
+        self.assertIn("createOncallPickupDateGroups", oncall_renderer)
+        self.assertIn("createOncallPickupRow", oncall_renderer)
+        self.assertIn("createOpShopDateGroupList", oncall_renderer)
+        self.assertIn("state.collapsedOncallOpShopPickupDates", oncall_renderer)
+        self.assertIn('idPrefix: "workspace-oncall"', oncall_renderer)
+        self.assertIn("Current Assignee:", oncall_renderer)
+        self.assertIn('"Assigned to"', oncall_renderer)
+        self.assertIn('"View details"', oncall_renderer)
+        self.assertIn('"Edit"', oncall_renderer)
+        self.assertIn('"Delete"', oncall_renderer)
+        oncall_branch = task_pool_renderer.split(
+            '} else if (route === "oncall") {', 1
+        )[1].split("} else {", 1)[0]
+        self.assertIn("createOncallPickupDateGroups", oncall_branch)
+        self.assertNotIn("createPickupCard", oncall_branch)
+
+        self._run_frontend_module_script(
+            "js/render/opshop/opshop-oncall-renderer.js",
+            r"""
+            const toggledDates = [];
+            const state = {
+              dispatchDate: "2026-08-12",
+              collapsedOncallOpShopPickupDates: {},
+              opshopBoard: {
+                drivers: [
+                  { driver_id: "DRIVER-A", name: "Alpha Driver" },
+                  { driver_id: "DRIVER-B", name: "Beta Driver" },
+                ],
+              },
+              opshopAssignmentDrafts: {},
+              opshopBusyActionKeys: {},
+            };
+            const actions = {
+              toggleOncallOpShopDateGroup: (pickupDate) => toggledDates.push(pickupDate),
+              openOpShopPickupDetail: () => {},
+              startEditOpShopPickupTask: () => {},
+              startDeleteOpShopPickupTask: () => {},
+              updateOpShopAssignmentDraft: () => {},
+              unassignOpShopPickup: () => {},
+            };
+            const pickup = (overrides) => ({
+              pickup_task_id: "PICKUP-BASE",
+              opshop_name: "Base OP SHOP",
+              suburb: "COBURG",
+              pickup_date: "2026-08-12",
+              run_type: "ON_CALL",
+              pickup_category: "NORMAL",
+              assigned_to_locked: false,
+              assignment_lock_reason: null,
+              is_assigned: false,
+              driver_id: null,
+              assigned_driver_id: null,
+              assigned_driver_name: null,
+              ...overrides,
+            });
+            const grouped = module.createOncallPickupDateGroups([
+              pickup({
+                pickup_task_id: "OLD-BOUNDARY",
+                opshop_name: "Old Boundary Shop",
+                pickup_date: "2026-07-29",
+                assigned_to_locked: true,
+                assignment_lock_reason: "Historical pickup is locked.",
+                is_assigned: true,
+                driver_id: "DRIVER-A",
+                assigned_driver_id: "DRIVER-A",
+                assigned_driver_name: "Alpha Driver",
+              }),
+              pickup({
+                pickup_task_id: "YESTERDAY",
+                opshop_name: "Yesterday Shop",
+                pickup_date: "2026-08-11",
+                assigned_to_locked: true,
+                assignment_lock_reason: "Historical pickup is locked.",
+                is_assigned: true,
+                driver_id: "DRIVER-A",
+                assigned_driver_id: "DRIVER-A",
+                assigned_driver_name: "Alpha Driver",
+              }),
+              pickup({
+                pickup_task_id: "TODAY-UNASSIGNED",
+                opshop_name: "Alpha Shop",
+              }),
+              pickup({
+                pickup_task_id: "TODAY-ASSIGNED",
+                opshop_name: "Zulu Shop",
+                suburb: "RICHMOND",
+                is_assigned: true,
+                driver_id: "DRIVER-B",
+                assigned_driver_id: "DRIVER-B",
+                assigned_driver_name: "Beta Driver",
+              }),
+              pickup({
+                pickup_task_id: "FUTURE",
+                opshop_name: "Future Shop",
+                pickup_date: "2026-08-13",
+              }),
+            ], state, actions);
+
+            const sections = grouped.querySelectorAll(".opshop-date-group");
+            if (sections.length !== 4) {
+              throw new Error(`Expected 4 exact-date groups, got ${sections.length}`);
+            }
+            const headings = sections.map((section) => section.children[0].textContent);
+            for (const expected of [
+              "Wednesday 29/7(1 pickup)Collapsed",
+              "Tuesday 11/8(1 pickup)Collapsed",
+              "Wednesday 12/8(2 pickups)Expanded",
+              "Thursday 13/8(1 pickup)Expanded",
+            ]) {
+              if (!headings.includes(expected)) {
+                throw new Error(`Missing Oncall heading: ${expected}; got ${headings.join(" | ")}`);
+              }
+            }
+            const lists = sections.map((section) => section.children[1]);
+            if (lists[0].hidden !== true || lists[1].hidden !== true
+                || lists[2].hidden !== false || lists[3].hidden !== false) {
+              throw new Error("Oncall default collapsed/expanded dates are incorrect");
+            }
+            const historicalRow = lists[1].children[0];
+            const historicalButtons = historicalRow.querySelectorAll("button");
+            for (const label of ["Edit", "Delete", "Unassign now"]) {
+              if (!historicalButtons.find((button) => button.textContent === label)?.disabled) {
+                throw new Error(`Historical Oncall row left ${label} enabled`);
+              }
+            }
+            if (!historicalRow.querySelector("select").disabled) {
+              throw new Error("Historical Oncall assignment remained mutable");
+            }
+            const todayRows = lists[2].children;
+            if (!todayRows[0].textContent.includes("Zulu Shop")
+                || !todayRows[1].textContent.includes("Alpha Shop")) {
+              throw new Error("Oncall rows are not stably sorted assigned-first");
+            }
+            const compactText = todayRows[0].textContent;
+            for (const expected of [
+              "Zulu Shop",
+              "RICHMOND",
+              "Pickup Date: 2026-08-12",
+              "Current Assignee: Beta Driver",
+              "Assigned to",
+              "View details",
+              "Edit",
+              "Delete",
+            ]) {
+              if (!compactText.includes(expected)) {
+                throw new Error(`Compact Oncall row is missing: ${expected}`);
+              }
+            }
+            const firstToggle = sections[0].querySelector("button");
+            firstToggle.listeners.click[0]({
+              preventDefault: () => {},
+              stopPropagation: () => {},
+            });
+            if (toggledDates.join("|") !== "2026-07-29") {
+              throw new Error("Oncall group toggle changed more than its own date");
+            }
+            """,
+            setup=r"""
+            class FakeNode {
+              constructor(tagName, text = "") {
+                this.tagName = tagName;
+                this.children = [];
+                this.attributes = {};
+                this.listeners = {};
+                this.dataset = {};
+                this.disabled = false;
+                this.hidden = false;
+                this.value = "";
+                this._text = text;
+                this._className = "";
+                this.classList = {
+                  add: (...tokens) => {
+                    const classes = new Set(this._className.split(/\s+/).filter(Boolean));
+                    tokens.forEach((token) => classes.add(token));
+                    this._className = [...classes].join(" ");
+                  },
+                  contains: (token) => this._className.split(/\s+/).includes(token),
+                  toggle: (token, enabled) => {
+                    const classes = new Set(this._className.split(/\s+/).filter(Boolean));
+                    enabled ? classes.add(token) : classes.delete(token);
+                    this._className = [...classes].join(" ");
+                    return enabled;
+                  },
+                };
+              }
+              get className() { return this._className; }
+              set className(value) { this._className = String(value || ""); }
+              get textContent() {
+                return this._text + this.children.map((child) => child.textContent || "").join("");
+              }
+              set textContent(value) { this._text = String(value ?? ""); }
+              append(...children) { this.children.push(...children); }
+              setAttribute(name, value) { this.attributes[name] = String(value); }
+              addEventListener(type, listener) {
+                (this.listeners[type] ||= []).push(listener);
+              }
+              querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+              querySelectorAll(selector) {
+                const matches = [];
+                const visit = (node) => {
+                  if (selector.startsWith(".")
+                    ? node.classList?.contains(selector.slice(1))
+                    : node.tagName === selector) {
+                    matches.push(node);
+                  }
+                  node.children?.forEach(visit);
+                };
+                this.children.forEach(visit);
+                return matches;
+              }
+            }
+            globalThis.document = {
+              createElement: (tagName) => new FakeNode(tagName),
+              createElementNS: (_namespace, tagName) => new FakeNode(tagName),
+              createTextNode: (text) => new FakeNode("#text", String(text)),
+            };
+            """,
+        )
+
+    def test_regular_route_sequence_orders_task_pool_and_trip_summary_without_assigning_defaults(self):
+        utils_uri = (
+            FRONTEND_ROOT / "js/render/opshop/opshop-renderer-utils.js"
+        ).as_uri()
+        trip_renderer = self._read(
+            "js/render/opshop/opshop-trip-summary-renderer.js"
+        )
+        collection_renderer = self._read(
+            "js/render/opshop/opshop-collection-renderer.js"
+        )
+        self.assertIn(
+            "pickups.filter(isRegularPickup).sort(compareRegularRouteSequence)",
+            trip_renderer,
+        )
+        self.assertNotIn(
+            "pickups.filter(isOncallPickup).sort",
+            trip_renderer,
+        )
+        self.assertIn(
+            "pickups.filter(isCountrysidePickup).sort(compareCountrysideTripSequence)",
+            trip_renderer,
+        )
+        self.assertIn("(collection.pickups || []).forEach", collection_renderer)
+        self.assertNotRegex(
+            collection_renderer,
+            r"collection\.pickups[^;]+\.sort\(",
+        )
+        self._run_frontend_module_script(
+            "js/render/opshop/opshop-regular-renderer.js",
+            f"""
+            const utils = await import({utils_uri!r});
+            const state = {{
+              opshopBoard: {{
+                drivers: [
+                  {{ driver_id: "D1", name: "Alpha Driver" }},
+                  {{ driver_id: "D2", name: "Beta Driver" }},
+                ],
+              }},
+              opshopAssignmentDrafts: {{
+                "DRAFTED": "D2",
+                "ST-JAMES": "",
+              }},
+            }};
+            const pickups = [
+              {{ pickup_task_id: "ROUTE-2", opshop_name: "A Shop", suburb: "A", default_driver_id: "D1", regular_route_sequence: 2 }},
+              {{ pickup_task_id: "ROUTE-1", opshop_name: "Z Shop", suburb: "Z", default_driver_id: "D1", regular_route_sequence: 1 }},
+              {{ pickup_task_id: "ST-JAMES", opshop_name: "ST JAMES OP SHOP", suburb: "MALVERN", default_driver_id: "D1", regular_route_sequence: null }},
+              {{ pickup_task_id: "D2-ACTUAL", opshop_name: "Driver Two First", suburb: "Z", assigned_driver_id: "D2", driver_id: "D2", regular_route_sequence: 1 }},
+              {{ pickup_task_id: "DRAFTED", opshop_name: "Drafted To Two", suburb: "A", assigned_driver_id: "D1", driver_id: "D1", default_driver_id: "D1", regular_route_sequence: 2 }},
+            ];
+            const ordered = [...pickups]
+              .sort((left, right) => module.compareRegularPickups(left, right, state))
+              .map((pickup) => pickup.pickup_task_id);
+            const expected = ["ROUTE-1", "ROUTE-2", "ST-JAMES", "D2-ACTUAL", "DRAFTED"];
+            if (ordered.join(",") !== expected.join(",")) {{
+              throw new Error(`Unexpected Task Pool route order: ${{ordered.join(",")}}`);
+            }}
+            const unassigned = pickups.find((pickup) => pickup.pickup_task_id === "ROUTE-1");
+            if (utils.selectedOpShopDriverId(unassigned, state) !== ""
+                || utils.currentDriverId(unassigned) !== ""
+                || utils.effectiveRegularRouteDriverName(unassigned, state) !== "Alpha Driver") {{
+              throw new Error("default sorting driver changed visible assignment state");
+            }}
+            const explicitUnassign = pickups.find((pickup) => pickup.pickup_task_id === "ST-JAMES");
+            if (utils.selectedOpShopDriverId(explicitUnassign, state) !== ""
+                || utils.effectiveRegularRouteDriverName(explicitUnassign, state) !== "Alpha Driver") {{
+              throw new Error("unassigned draft did not retain fallback route grouping");
+            }}
+            const tripRegular = [pickups[0], pickups[1], pickups[2]]
+              .sort(utils.compareRegularRouteSequence)
+              .map((pickup) => pickup.pickup_task_id);
+            if (tripRegular.join(",") !== "ROUTE-1,ROUTE-2,ST-JAMES") {{
+              throw new Error(`Unexpected Trip Summary Regular order: ${{tripRegular.join(",")}}`);
+            }}
+            """,
         )
 
     def test_regular_rows_render_last_pickup_date_badge_after_pickup_date(self):
@@ -3522,6 +4814,51 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             """
         )
 
+    def test_oncall_date_toggle_changes_only_one_group_without_board_reload(self):
+        self._run_workspace_actions_script(
+            """
+            const state = {
+              isLoggedIn: true,
+              activeWorkspace: "opshop",
+              workspaceRoute: "opshop/task-pool/oncall",
+              dispatchDate: "2026-08-12",
+              collapsedOncallOpShopPickupDates: { "2026-08-10": true },
+              opshopAssignmentDrafts: { "TASK-1": "" },
+            };
+            let boardCalls = 0;
+            let renderCalls = 0;
+            const actions = createWorkspaceActions({
+              state,
+              renderWorkspace: () => { renderCalls += 1; },
+              api: {
+                getWorkspaceMigrationStatus: async () => ({}),
+                getOpShopWorkspaceBoard: async () => { boardCalls += 1; return {}; },
+              },
+            });
+
+            actions.toggleOncallOpShopDateGroup("2026-08-11");
+            if (state.collapsedOncallOpShopPickupDates["2026-08-11"] !== false) {
+              throw new Error("past Oncall date did not expand from default collapsed state");
+            }
+            if (state.collapsedOncallOpShopPickupDates["2026-08-10"] !== true) {
+              throw new Error("Oncall toggle changed another date group");
+            }
+            if (!Object.prototype.hasOwnProperty.call(state.opshopAssignmentDrafts, "TASK-1")) {
+              throw new Error("Oncall toggle lost the explicit Unassigned draft");
+            }
+            if (boardCalls !== 0 || renderCalls !== 1
+                || state.workspaceRoute !== "opshop/task-pool/oncall"
+                || state.dispatchDate !== "2026-08-12") {
+              throw new Error("Oncall toggle fetched data or changed route/date");
+            }
+            actions.toggleOncallOpShopDateGroup("2026-08-11");
+            if (state.collapsedOncallOpShopPickupDates["2026-08-11"] !== true
+                || renderCalls !== 2 || boardCalls !== 0) {
+              throw new Error("Expanded Oncall group did not collapse locally");
+            }
+            """
+        )
+
     def test_scoped_regular_task_forms_do_not_render_duplicate_list(self):
         modal_renderer = self._read(
             "js/render/opshop-pickup-list-modal-renderer.js"
@@ -3583,6 +4920,13 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
         )
 
     def test_opshop_templates_reuse_countryside_route_management(self):
+        template_page = self._read(
+            "js/render/opshop/opshop-template-page-renderer.js"
+        )
+        template_renderer = self._read(
+            "js/render/opshop-template-management-modal-renderer.js"
+        )
+        template_actions = self._read("js/actions/opshop-template-actions.js")
         countryside_renderer = self._read(
             "js/render/opshop-countryside-pickup-list-modal-renderer.js"
         )
@@ -3597,17 +4941,36 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             "export function createCountrysideRouteManagementPanel",
             countryside_renderer,
         )
-        self.assertIn("Countryside Route Management", self.opshop_renderer)
+        self.assertIn("Countryside Templates", template_renderer)
+        self.assertIn(
+            "countrysidePanel: createCountrysideRouteManagementPanel",
+            template_page,
+        )
+        self.assertNotIn(
+            'createSectionHeading(\n      "Countryside Route Management"',
+            template_page,
+        )
+        self.assertIn('state.opshopTemplateActiveTab === "COUNTRYSIDE"', template_renderer)
+        self.assertIn('state.opshopTemplateActiveTab === "COUNTRYSIDE"', template_actions)
+        self.assertIn("loadCountrysideManagementData", template_actions)
+        self.assertIn('template.pickup_category === "NORMAL"', template_actions)
         for label in (
-            "New Route",
+            "Add Route Group",
             "Rename",
             "Disable",
             "Add OP SHOP to this route",
+            "Add OP SHOP",
             "Move",
             "Remove",
             "Route Template Detail",
+            "Pickup Frequency",
         ):
             self.assertIn(label, countryside_renderer)
+        self.assertIn("createRouteGroupOverview", countryside_renderer)
+        self.assertIn(
+            "candidate.route_group_id === routeGroup.route_group_id",
+            countryside_renderer,
+        )
         for action in (
             "createCountrysideRouteGroup",
             "renameCountrysideRouteGroup",
@@ -3624,6 +4987,579 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
         self.assertIn('state.opshopBoard?.drivers || []', countryside_renderer)
         self.assertNotIn("fetch(", countryside_renderer)
         self.assertIn(".opshop-countryside-management-panel", self.styles)
+
+    def test_countryside_template_tab_uses_shared_loader_without_oncall_duplication(self):
+        self._run_frontend_module_script(
+            "js/actions/opshop-template-actions.js",
+            """
+            let countrysideLoads = 0;
+            let genericBoardLoads = 0;
+            const state = {
+              opshopTemplateActiveTab: "REGULAR",
+              opshopTemplateIncludeInactive: false,
+              opshopTemplateFormMode: "",
+              opshopTemplateEditingScheduleId: "",
+              opshopTemplateForm: {},
+              opshopTemplateError: "",
+              opshopTemplates: [],
+              isOpShopTemplateLoading: false,
+            };
+            const actions = module.createOpShopTemplateActions({
+              loadBoard: async () => { genericBoardLoads += 1; },
+              loadCountrysideManagementData: async () => { countrysideLoads += 1; },
+              reloadOncallCandidates: async () => {},
+              reloadRegularCandidates: async () => {},
+              renderBoard: () => {},
+              state,
+            });
+
+            await actions.selectTab("COUNTRYSIDE");
+            if (state.opshopTemplateActiveTab !== "COUNTRYSIDE") {
+              throw new Error("Countryside Templates tab was not selected");
+            }
+            if (countrysideLoads !== 1) {
+              throw new Error("Countryside tab did not use shared Route Management loader");
+            }
+            if (genericBoardLoads !== 0) {
+              throw new Error("Countryside tab triggered generic board/template loading");
+            }
+            """,
+            setup='globalThis.window = { location: { protocol: "http:" } };',
+        )
+
+    def test_countryside_templates_and_task_pool_use_accessible_compact_accordions(self):
+        task_pool_renderer = self._read(
+            "js/render/opshop/opshop-task-pool-renderer.js"
+        )
+        countryside_renderer = self._read(
+            "js/render/opshop/opshop-countryside-renderer.js"
+        )
+        route_management_renderer = self._read(
+            "js/render/opshop-countryside-pickup-list-modal-renderer.js"
+        )
+        countryside_actions = self._read(
+            "js/actions/opshop-countryside-pickup-actions.js"
+        )
+        workspace_actions = self._read(
+            "js/actions/workspace/opshop-workspace-actions.js"
+        )
+
+        self.assertIn("expandedCountrysideTemplateRouteGroups", self.state)
+        self.assertIn("collapsedCountrysideOpShopPickupDates", self.state)
+        self.assertIn("collapsedCountrysideOpShopPickupRouteGroups", self.state)
+        self.assertIn("createCountrysidePickupDateGroups", task_pool_renderer)
+        countryside_branch = task_pool_renderer.split(
+            '} else if (route === "oncall") {', 1
+        )[1].split("return wrapper", 1)[0]
+        self.assertIn("createCountrysidePickupDateGroups", countryside_branch)
+        self.assertNotIn("createPickupCard", countryside_branch)
+        for token in (
+            "createOpShopDateGroupList",
+            "createOncallPickupRow",
+            "workspace-countryside-pickup-list",
+            "opshop-countryside-route-group-toggle",
+            "aria-expanded",
+            "aria-controls",
+            "Unassigned Route Group",
+            "route_group_id",
+        ):
+            self.assertIn(token, countryside_renderer)
+
+        self.assertIn("opshop-route-group-accordion", route_management_renderer)
+        self.assertIn("opshop-route-group-accordion-toggle", route_management_renderer)
+        self.assertIn("expandedCountrysideTemplateRouteGroups", route_management_renderer)
+        self.assertIn("aria-expanded", route_management_renderer)
+        self.assertIn("aria-controls", route_management_renderer)
+        self.assertIn("candidate.route_group_id === routeGroup.route_group_id", route_management_renderer)
+        self.assertNotIn("opshop-route-group-overview-grid", route_management_renderer)
+        self.assertNotIn("opshop-route-group-overview-card", route_management_renderer)
+        self.assertIn("toggleCountrysideTemplateRouteGroup", countryside_actions)
+        self.assertIn("toggleCountrysideOpShopDateGroup", workspace_actions)
+        self.assertIn("toggleCountrysideOpShopPickupRouteGroup", workspace_actions)
+        self.assertIn("opshop-route-group-accordion", self.styles)
+        self.assertIn("opshop-countryside-route-group-toggle", self.styles)
+
+    def test_countryside_accordion_state_is_scoped_and_survives_rerenders(self):
+        self._run_frontend_module_script(
+            "js/actions/workspace/opshop-workspace-actions.js",
+            r"""
+            const state = {
+              dispatchDate: "2026-08-26",
+              collapsedCountrysideOpShopPickupDates: {},
+              collapsedCountrysideOpShopPickupRouteGroups: {},
+              collapsedOncallOpShopPickupDates: { "2026-08-26": true },
+            };
+            let renders = 0;
+            const actions = module.createOpShopWorkspaceActions({
+              navigateWorkspaceRoute: () => {},
+              renderWorkspace: () => { renders += 1; },
+              state,
+            });
+
+            actions.toggleCountrysideOpShopDateGroup("2026-08-26");
+            if (state.collapsedCountrysideOpShopPickupDates["2026-08-26"] !== true) {
+              throw new Error("current Countryside date did not collapse independently");
+            }
+            actions.toggleCountrysideOpShopDateGroup("2026-08-26");
+            if (state.collapsedCountrysideOpShopPickupDates["2026-08-26"] !== false) {
+              throw new Error("Countryside date did not retain its second toggle");
+            }
+
+            actions.toggleCountrysideOpShopPickupRouteGroup("2026-08-26", "ROUTE-A");
+            const firstKey = module.getCountrysidePickupRouteGroupCollapseKey(
+              "2026-08-26",
+              "ROUTE-A",
+            );
+            if (state.collapsedCountrysideOpShopPickupRouteGroups[firstKey] !== false) {
+              throw new Error("default-collapsed Countryside route did not expand");
+            }
+            actions.toggleCountrysideOpShopPickupRouteGroup("2026-08-27", "ROUTE-A");
+            const secondDateKey = module.getCountrysidePickupRouteGroupCollapseKey(
+              "2026-08-27",
+              "ROUTE-A",
+            );
+            actions.toggleCountrysideOpShopPickupRouteGroup("2026-08-26", "ROUTE-B");
+            const secondRouteKey = module.getCountrysidePickupRouteGroupCollapseKey(
+              "2026-08-26",
+              "ROUTE-B",
+            );
+            if (firstKey === secondDateKey || firstKey === secondRouteKey
+                || state.collapsedCountrysideOpShopPickupRouteGroups[firstKey] !== false
+                || state.collapsedCountrysideOpShopPickupRouteGroups[secondDateKey] !== false
+                || state.collapsedCountrysideOpShopPickupRouteGroups[secondRouteKey] !== false) {
+              throw new Error("Countryside nested route collapse keys collided");
+            }
+            if (state.collapsedOncallOpShopPickupDates["2026-08-26"] !== true) {
+              throw new Error("Countryside toggles changed Oncall collapse state");
+            }
+            if (renders !== 5 || window.scrollX !== 7 || window.scrollY !== 320) {
+              throw new Error("Countryside toggles did not rerender with preserved scroll");
+            }
+            """,
+            setup=r"""
+            globalThis.window = {
+              scrollX: 7,
+              scrollY: 320,
+              scrollTo: (left, top) => {
+                window.scrollX = left;
+                window.scrollY = top;
+              },
+            };
+            globalThis.requestAnimationFrame = (callback) => {
+              callback();
+              return 1;
+            };
+            """,
+        )
+
+        self._run_frontend_module_script(
+            "js/actions/opshop-countryside-pickup-actions.js",
+            r"""
+            const state = { expandedCountrysideTemplateRouteGroups: {} };
+            let renders = 0;
+            const actions = module.createCountrysideOpShopPickupActions({
+              loadBoard: async () => {},
+              renderBoard: () => { renders += 1; },
+              state,
+            });
+            actions.toggleCountrysideTemplateRouteGroup("ROUTE-A");
+            if (state.expandedCountrysideTemplateRouteGroups["ROUTE-A"] !== true) {
+              throw new Error("Template Route Group did not expand");
+            }
+            actions.toggleCountrysideTemplateRouteGroup("ROUTE-B");
+            actions.toggleCountrysideTemplateRouteGroup("ROUTE-A");
+            if (state.expandedCountrysideTemplateRouteGroups["ROUTE-A"] !== false
+                || state.expandedCountrysideTemplateRouteGroups["ROUTE-B"] !== true
+                || renders !== 3) {
+              throw new Error("Template accordion state did not survive independent rerenders");
+            }
+            """,
+            setup=r"""
+            globalThis.window = {
+              location: { protocol: "http:" },
+              scrollX: 3,
+              scrollY: 180,
+              scrollTo: () => {},
+            };
+            globalThis.requestAnimationFrame = (callback) => {
+              callback();
+              return 1;
+            };
+            """,
+        )
+
+    def test_countryside_accordion_renderers_use_authoritative_route_ids(self):
+        fake_dom = r"""
+            class FakeNode {
+              constructor(tagName, text = "") {
+                this.tagName = tagName;
+                this.children = [];
+                this.attributes = {};
+                this.listeners = {};
+                this.dataset = {};
+                this.disabled = false;
+                this.hidden = false;
+                this.selected = false;
+                this.value = "";
+                this._text = text;
+                this._className = "";
+                this.classList = {
+                  add: (...tokens) => {
+                    const classes = new Set(this._className.split(/\s+/).filter(Boolean));
+                    tokens.forEach((token) => classes.add(token));
+                    this._className = [...classes].join(" ");
+                  },
+                  contains: (token) => this._className.split(/\s+/).includes(token),
+                  toggle: (token, enabled) => {
+                    const classes = new Set(this._className.split(/\s+/).filter(Boolean));
+                    enabled ? classes.add(token) : classes.delete(token);
+                    this._className = [...classes].join(" ");
+                    return enabled;
+                  },
+                };
+              }
+              get className() { return this._className; }
+              set className(value) { this._className = String(value || ""); }
+              get textContent() {
+                return this._text + this.children.map((child) => child.textContent || "").join("");
+              }
+              set textContent(value) { this._text = String(value ?? ""); }
+              append(...children) { this.children.push(...children); }
+              replaceChildren(...children) {
+                this.children = children;
+                this._text = "";
+              }
+              setAttribute(name, value) { this.attributes[name] = String(value); }
+              addEventListener(type, listener) {
+                (this.listeners[type] ||= []).push(listener);
+              }
+              querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+              querySelectorAll(selector) {
+                const matches = [];
+                const visit = (node) => {
+                  if (selector.startsWith(".")
+                    ? node.classList?.contains(selector.slice(1))
+                    : node.tagName === selector) {
+                    matches.push(node);
+                  }
+                  node.children?.forEach(visit);
+                };
+                this.children.forEach(visit);
+                return matches;
+              }
+            }
+            globalThis.document = {
+              createElement: (tagName) => new FakeNode(tagName),
+              createElementNS: (_namespace, tagName) => new FakeNode(tagName),
+              createTextNode: (text) => new FakeNode("#text", String(text)),
+            };
+            globalThis.window = { location: { protocol: "http:" } };
+        """
+
+        self._run_frontend_module_script(
+            "js/render/opshop-countryside-pickup-list-modal-renderer.js",
+            r"""
+            const { state } = await import("./frontend/js/state/app-state.js");
+            Object.assign(state, {
+              activeCountrysideRouteTemplateDetailId: "",
+              countrysideOpShopPickupListError: "",
+              countrysideOpShopPickupScheduleCandidates: [
+                {
+                  schedule_id: "SHOP-A",
+                  route_group_id: "ROUTE-A",
+                  opshop_name: "Alpha OP SHOP",
+                  suburb: "ALPHA",
+                },
+                {
+                  schedule_id: "SHOP-B",
+                  route_group_id: "ROUTE-B",
+                  opshop_name: "Beta OP SHOP",
+                  suburb: "BETA",
+                },
+              ],
+              countrysideRouteFormMode: "",
+              countrysideRouteGroups: [
+                { route_group_id: "ROUTE-A", route_group_name: "Shared Name" },
+                { route_group_id: "ROUTE-B", route_group_name: "Shared Name" },
+              ],
+              countrysideRouteManagementError: "",
+              countrysideRouteMemberships: [],
+              countrysideRouteTemplateFormMode: "",
+              expandedCountrysideTemplateRouteGroups: {},
+              isCountrysideOpShopPickupListLoading: false,
+              isCountrysideOpShopPickupSaving: false,
+              isCountrysideRouteTemplateSaving: false,
+              selectedCountrysideRouteGroupId: "",
+            });
+            const selected = [];
+            const added = [];
+            const toggled = [];
+            const noop = () => {};
+            const callbacks = {
+              onAddRouteTemplate: noop,
+              onCancelRouteGroupForm: noop,
+              onCancelRouteTemplateForm: noop,
+              onCloseRouteTemplateDetail: noop,
+              onCreateRouteGroup: noop,
+              onDisableRouteGroup: noop,
+              onMoveRouteTemplate: noop,
+              onOpenRouteTemplateDetail: (template) => {
+                state.activeCountrysideRouteTemplateDetailId = template.schedule_id;
+              },
+              onRemoveRouteTemplate: noop,
+              onRenameRouteGroup: noop,
+              onSelectRouteGroup: (routeGroupId) => {
+                selected.push(routeGroupId);
+                state.selectedCountrysideRouteGroupId = routeGroupId;
+                state.countrysideRouteMemberships = state.countrysideOpShopPickupScheduleCandidates
+                  .filter((template) => template.route_group_id === routeGroupId)
+                  .map((template) => ({
+                    ...template,
+                    name: template.opshop_name,
+                  }));
+              },
+              onStartAddRouteTemplate: () => added.push(state.selectedCountrysideRouteGroupId),
+              onStartDisableRouteGroup: noop,
+              onStartMoveRouteTemplate: noop,
+              onStartNewRouteGroup: noop,
+              onStartRemoveRouteTemplate: noop,
+              onStartRenameRouteGroup: noop,
+              onToggleRouteGroup: (routeGroupId) => toggled.push(routeGroupId),
+              onUpdateRouteGroupForm: noop,
+              onUpdateRouteTemplateForm: noop,
+            };
+
+            const panel = module.createCountrysideRouteManagementPanel(callbacks);
+            const routeItems = panel.querySelectorAll(".opshop-route-group-accordion-item");
+            if (routeItems.length !== 2
+                || routeItems[0].dataset.routeGroupId !== "ROUTE-A"
+                || routeItems[1].dataset.routeGroupId !== "ROUTE-B") {
+              throw new Error("Template Route Groups were not rendered as one ID-backed row each");
+            }
+            const firstToggle = routeItems[0].querySelector(".opshop-route-group-accordion-toggle");
+            const secondToggle = routeItems[1].querySelector(".opshop-route-group-accordion-toggle");
+            const firstBody = routeItems[0].querySelector(".opshop-route-group-accordion-body");
+            const secondBody = routeItems[1].querySelector(".opshop-route-group-accordion-body");
+            if (firstToggle.attributes["aria-expanded"] !== "false"
+                || secondToggle.attributes["aria-expanded"] !== "false"
+                || firstToggle.attributes["aria-controls"] === secondToggle.attributes["aria-controls"]
+                || !firstBody.hidden || !secondBody.hidden) {
+              throw new Error("Template Route Groups did not default to separate collapsed panels");
+            }
+            if (!firstToggle.textContent.includes("Shared Name1 OP SHOP")
+                || !secondToggle.textContent.includes("Shared Name1 OP SHOP")
+                || !firstBody.textContent.includes("Alpha OP SHOP")
+                || firstBody.textContent.includes("Beta OP SHOP")
+                || !secondBody.textContent.includes("Beta OP SHOP")
+                || secondBody.textContent.includes("Alpha OP SHOP")) {
+              throw new Error("Template accordion membership or counts leaked across Route Group IDs");
+            }
+            firstToggle.listeners.click[0]();
+            if (toggled.join("|") !== "ROUTE-A") {
+              throw new Error("Template accordion toggle did not carry authoritative Route Group ID");
+            }
+            const secondView = secondBody.querySelectorAll("button")
+              .find((button) => button.textContent === "View");
+            secondView.listeners.click[0]({ preventDefault: noop, stopPropagation: noop });
+            await Promise.resolve();
+            await Promise.resolve();
+            const detailRender = module.createCountrysideRouteManagementPanel(callbacks);
+            if (state.selectedCountrysideRouteGroupId !== "ROUTE-B"
+                || state.activeCountrysideRouteTemplateDetailId !== "SHOP-B"
+                || !detailRender.querySelector(".opshop-route-template-detail-panel")
+                  ?.textContent.includes("Beta OP SHOP")) {
+              throw new Error("View did not select/load the membership before opening details");
+            }
+            const secondAdd = secondBody.querySelectorAll("button")
+              .find((button) => button.textContent === "Add OP SHOP");
+            secondAdd.listeners.click[0]({ preventDefault: noop, stopPropagation: noop });
+            await Promise.resolve();
+            if (selected.join("|") !== "ROUTE-B" || added.join("|") !== "ROUTE-B") {
+              throw new Error("Add OP SHOP did not select and use its expanded Route Group");
+            }
+            if (!panel.textContent.includes("Add Route Group")) {
+              throw new Error("Add Route Group action was removed");
+            }
+            for (const label of ["View", "Move", "Remove"]) {
+              if (!firstBody.querySelectorAll("button").some((button) => button.textContent === label)) {
+                throw new Error(`Template compact row lost ${label}`);
+              }
+            }
+
+            state.expandedCountrysideTemplateRouteGroups = { "ROUTE-B": true };
+            const rerendered = module.createCountrysideRouteManagementPanel(callbacks);
+            const rerenderedItems = rerendered.querySelectorAll(".opshop-route-group-accordion-item");
+            if (!rerenderedItems[0].querySelector(".opshop-route-group-accordion-body").hidden
+                || rerenderedItems[1].querySelector(".opshop-route-group-accordion-body").hidden
+                || rerenderedItems[1].querySelector("button").attributes["aria-expanded"] !== "true") {
+              throw new Error("Template expansion state did not survive ordinary rerender");
+            }
+            """,
+            setup=fake_dom,
+        )
+
+        self._run_frontend_module_script(
+            "js/render/opshop/opshop-countryside-renderer.js",
+            r"""
+            const { getCountrysidePickupRouteGroupCollapseKey } = await import(
+              "./frontend/js/utils/opshop-countryside-accordion-utils.js"
+            );
+            const dateOne = "2026-08-26";
+            const dateTwo = "2026-08-27";
+            const key = (date, route) => getCountrysidePickupRouteGroupCollapseKey(date, route);
+            const basePickup = {
+              assigned_driver_id: "DRIVER-1",
+              assigned_driver_name: "Driver One",
+              assigned_to_locked: false,
+              is_assigned: true,
+              status: "ACTIVE",
+            };
+            const pickups = [
+              {
+                ...basePickup,
+                pickup_task_id: "TASK-A",
+                pickup_date: dateOne,
+                route_group_id: "ROUTE-A",
+                opshop_name: "Alpha OP SHOP",
+                suburb: "ALPHA",
+                street_address: "1 Alpha Road",
+              },
+              {
+                ...basePickup,
+                pickup_task_id: "TASK-B",
+                pickup_date: dateOne,
+                route_group_id: "ROUTE-B",
+                opshop_name: "Beta OP SHOP",
+                suburb: "BETA",
+                street_address: "2 Beta Road",
+                assigned_to_locked: true,
+                assignment_lock_reason: "Generated pickup is locked.",
+              },
+              {
+                ...basePickup,
+                pickup_task_id: "TASK-U",
+                pickup_date: dateOne,
+                route_group_id: "",
+                opshop_name: "Fallback OP SHOP",
+                suburb: "NOWHERE",
+                street_address: "3 Unknown Road",
+                is_assigned: false,
+              },
+              {
+                ...basePickup,
+                pickup_task_id: "TASK-FUTURE",
+                pickup_date: dateTwo,
+                route_group_id: "ROUTE-A",
+                opshop_name: "Future Alpha OP SHOP",
+                suburb: "ALPHA",
+              },
+            ];
+            const state = {
+              dispatchDate: dateOne,
+              collapsedCountrysideOpShopPickupDates: {},
+              collapsedCountrysideOpShopPickupRouteGroups: {
+                [key(dateOne, "ROUTE-A")]: false,
+                [key(dateOne, "ROUTE-B")]: false,
+                [key(dateOne, "")]: false,
+              },
+              mutationBusyKeys: {},
+              opshopAssignmentDrafts: {},
+              opshopBoard: {
+                countryside_route_groups: [
+                  { route_group_id: "ROUTE-A", route_group_name: "Shared Name", display_order: 2 },
+                  { route_group_id: "ROUTE-B", route_group_name: "Shared Name", display_order: 1 },
+                ],
+                drivers: [{ driver_id: "DRIVER-1", name: "Driver One" }],
+              },
+            };
+            const toggles = [];
+            const noop = () => {};
+            const actions = {
+              openOpShopPickupDetail: noop,
+              startDeleteOpShopPickupTask: noop,
+              startEditOpShopPickupTask: noop,
+              toggleCountrysideOpShopDateGroup: noop,
+              toggleCountrysideOpShopPickupRouteGroup: (date, route) => toggles.push(`${date}:${route}`),
+              unassignOpShopPickup: noop,
+              updateOpShopAssignmentDraft: noop,
+            };
+
+            const output = module.createCountrysidePickupDateGroups(pickups, state, actions);
+            const dateGroups = output.querySelectorAll(".opshop-date-group");
+            if (dateGroups.length !== 2
+                || !dateGroups[0].children[0].textContent.includes("Wednesday 26/8(3 pickups)")
+                || !dateGroups[1].children[0].textContent.includes("Thursday 27/8(1 pickup)")) {
+              throw new Error("Countryside date groups or visible pickup counts are incorrect");
+            }
+            const firstDateRoutes = dateGroups[0]
+              .querySelectorAll(".opshop-countryside-route-group");
+            if (firstDateRoutes.length !== 3
+                || firstDateRoutes[0].dataset.routeGroupId !== "ROUTE-B"
+                || firstDateRoutes[1].dataset.routeGroupId !== "ROUTE-A"
+                || firstDateRoutes[2].dataset.routeGroupId !== "") {
+              throw new Error("Countryside routes did not use display order, IDs and fallback ordering");
+            }
+            const routeB = firstDateRoutes[0];
+            const routeA = firstDateRoutes[1];
+            const fallback = firstDateRoutes[2];
+            if (!routeB.children[0].textContent.includes("Shared Name1 pickup")
+                || !routeA.children[0].textContent.includes("Shared Name1 pickup")
+                || !fallback.children[0].textContent.includes("Unassigned Route Group1 pickup")) {
+              throw new Error("Countryside nested Route Group headings or counts are incorrect");
+            }
+            if (!routeA.children[1].textContent.includes("Alpha OP SHOP")
+                || routeA.children[1].textContent.includes("Beta OP SHOP")
+                || !routeB.children[1].textContent.includes("Beta OP SHOP")
+                || routeB.children[1].textContent.includes("Alpha OP SHOP")
+                || !fallback.children[1].textContent.includes("Fallback OP SHOP")) {
+              throw new Error("Countryside pickup rows leaked across authoritative Route Group IDs");
+            }
+            const alphaRow = routeA.querySelector(".workspace-countryside-pickup-row");
+            for (const expected of [
+              "Alpha OP SHOP",
+              "ALPHA — 1 Alpha Road",
+              "Current Assignee: Driver One",
+              "Assigned to",
+              "View details",
+              "Edit",
+              "Delete",
+              "Unassign now",
+            ]) {
+              if (!alphaRow.textContent.includes(expected)) {
+                throw new Error(`Compact Countryside row is missing ${expected}`);
+              }
+            }
+            if (alphaRow.textContent.includes("Pickup Date:")) {
+              throw new Error("Compact Countryside row redundantly repeated Pickup Date");
+            }
+            const lockedRow = routeB.querySelector(".workspace-countryside-pickup-row");
+            if (!lockedRow.querySelector("select").disabled
+                || !lockedRow.textContent.includes("Generated pickup is locked.")) {
+              throw new Error("Countryside compact row lost generated lock state");
+            }
+            for (const label of ["Edit", "Delete", "Unassign now"]) {
+              if (!lockedRow.querySelectorAll("button")
+                .find((button) => button.textContent === label)?.disabled) {
+                throw new Error(`Countryside locked row left ${label} enabled`);
+              }
+            }
+            const firstToggle = routeA.querySelector(".opshop-countryside-route-group-toggle");
+            firstToggle.listeners.click[0]();
+            if (toggles.join("|") !== `${dateOne}:ROUTE-A`
+                || firstToggle.attributes["aria-expanded"] !== "true"
+                || firstToggle.attributes["aria-controls"] !== routeA.children[1].id) {
+              throw new Error("Countryside nested accordion semantics lost date/ID identity");
+            }
+            const secondDateRoute = dateGroups[1]
+              .querySelector(".opshop-countryside-route-group");
+            if (secondDateRoute.dataset.routeGroupId !== "ROUTE-A"
+                || secondDateRoute.children[1].hidden !== true
+                || routeA.children[1].hidden !== false) {
+              throw new Error("Same Route Group did not retain independent date-scoped collapse state");
+            }
+            """,
+            setup=fake_dom,
+        )
 
     def test_opshop_task_pool_reuses_legacy_task_crud_without_assignment_apply(self):
         regular_actions = self._read("js/actions/opshop-pickup-actions.js")
@@ -3733,9 +5669,17 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
         self.assertIn('field.textContent = "Pickup date"', self.opshop_renderer)
         self.assertIn("actions.updateOpShopTripSummaryDate(input.value)", self.opshop_renderer)
         self.assertIn("assignedOpShopPickupsForDriver", self.opshop_renderer)
-        self.assertIn('createOpShopPickupGroup("Regular"', self.opshop_renderer)
+        self.assertIn('"Regular",', self.opshop_renderer)
+        self.assertIn(
+            "pickups.filter(isRegularPickup).sort(compareRegularRouteSequence)",
+            self.opshop_renderer,
+        )
         self.assertIn('createOpShopPickupGroup("Oncall"', self.opshop_renderer)
-        self.assertIn('createOpShopPickupGroup("Countryside"', self.opshop_renderer)
+        self.assertIn('"Countryside",', self.opshop_renderer)
+        self.assertIn(
+            "pickups.filter(isCountrysidePickup).sort(compareCountrysideTripSequence)",
+            self.opshop_renderer,
+        )
         self.assertIn("pickup.route_group_name", self.opshop_renderer)
         self.assertIn("pickup.task_notes", self.opshop_renderer)
         self.assertIn("actions.unassignOpShopPickup(pickup.pickup_task_id)", self.opshop_renderer)
@@ -3757,6 +5701,507 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
         )
         self.assertIn("state.opshopTripSummaryBoard = board", self.workspace_actions)
         self.assertNotIn("collection.dispatch_date === dispatchDate", self.opshop_renderer)
+
+    def test_countryside_trip_summary_drag_is_scoped_persistent_and_lock_aware(self):
+        renderer = self._read(
+            "js/render/opshop/opshop-trip-summary-renderer.js"
+        )
+        trip_actions = self._read(
+            "js/actions/workspace/opshop-trip-summary-actions.js"
+        )
+        api = self._read("js/api/manual-dispatch/opshop-api.js")
+
+        self.assertIn("compareCountrysideTripSequence", renderer)
+        self.assertIn("workspace-opshop-trip-drag-handle", renderer)
+        self.assertIn("handle.draggable = !isLocked", renderer)
+        self.assertIn("pickupDate", renderer)
+        self.assertIn("driverId", renderer)
+        self.assertIn("ordered_pickup_task_ids", api)
+        self.assertIn("/api/manual-dispatch/opshop/pickups/countryside-order", api)
+        self.assertIn("async function reorderCountrysidePickups", trip_actions)
+        self.assertIn("state.opshopTripSummaryBoard = updatedBoard", trip_actions)
+        self.assertNotIn("loadOpShopRoute", trip_actions.split(
+            "async function reorderCountrysidePickups", 1
+        )[1].split("return {", 1)[0])
+        self.assertNotIn("window.location.reload", trip_actions)
+
+        self._run_workspace_actions_script(
+            """
+            const originalBoard = {
+              pickup_date: "2026-09-07",
+              opshop_pickups: [{ pickup_task_id: "A" }],
+            };
+            const updatedBoard = {
+              pickup_date: "2026-09-07",
+              opshop_pickups: [{ pickup_task_id: "C" }, { pickup_task_id: "A" }],
+            };
+            let reorderPayload = null;
+            let renders = 0;
+            const state = {
+              isLoggedIn: true,
+              authSessionVersion: 1,
+              workspaceRoute: "opshop/trip-summary",
+              activeWorkspace: "opshop",
+              dispatchDate: "2026-09-07",
+              opshopTripSummaryDate: "2026-09-07",
+              opshopTripSummaryBoard: originalBoard,
+              opshopActionError: "",
+              opshopBusyActionKeys: {},
+            };
+            const api = {
+              reorderOpShopCountrysidePickups: async (payload) => {
+                reorderPayload = payload;
+                return updatedBoard;
+              },
+            };
+            const actions = createWorkspaceActions({
+              state,
+              renderWorkspace: () => { renders += 1; },
+              api,
+            });
+            await actions.reorderCountrysidePickups({
+              pickupDate: "2026-09-07",
+              driverId: "D001",
+              orderedPickupTaskIds: ["C", "A"],
+            });
+            if (JSON.stringify(reorderPayload) !== JSON.stringify({
+              pickup_date: "2026-09-07",
+              driver_id: "D001",
+              ordered_pickup_task_ids: ["C", "A"],
+            })) {
+              throw new Error("reorder API payload was not exact");
+            }
+            if (state.opshopTripSummaryBoard !== updatedBoard) {
+              throw new Error("successful reorder did not install authoritative board");
+            }
+
+            api.reorderOpShopCountrysidePickups = async () => {
+              throw new Error("reorder failed");
+            };
+            state.opshopTripSummaryBoard = originalBoard;
+            await actions.reorderCountrysidePickups({
+              pickupDate: "2026-09-07",
+              driverId: "D001",
+              orderedPickupTaskIds: ["A", "C"],
+            });
+            if (state.opshopTripSummaryBoard !== originalBoard) {
+              throw new Error("failed reorder changed Trip Summary state");
+            }
+            if (state.opshopActionError !== "reorder failed") {
+              throw new Error("failed reorder did not retain existing error behavior");
+            }
+            if (renders < 2) {
+              throw new Error("reorder actions did not rerender status/state");
+            }
+            """,
+        )
+
+    def test_countryside_template_panels_render_inline_and_keep_group_forms_global(self):
+        self._run_frontend_module_script(
+            "js/render/opshop-countryside-pickup-list-modal-renderer.js",
+            r"""
+            const { state } = await import("./frontend/js/state/app-state.js");
+            const { createCountrysideOpShopPickupActions } = await import(
+              "./frontend/js/actions/opshop-countryside-pickup-actions.js"
+            );
+            const expanded = { "ROUTE-A": true, "ROUTE-B": true };
+            const drafts = { "TASK-A": "DRIVER-A" };
+            const candidates = [
+              { schedule_id: "SHOP-A", route_group_id: "ROUTE-A", opshop_name: "Alpha", suburb: "ALPHA" },
+              { schedule_id: "SHOP-A2", route_group_id: "ROUTE-A", opshop_name: "Second Alpha", suburb: "ALPHA" },
+              { schedule_id: "SHOP-B", route_group_id: "ROUTE-B", opshop_name: "Beta", suburb: "BETA" },
+            ];
+            const memberships = candidates.map((candidate) => ({
+              ...candidate, name: candidate.opshop_name,
+              street_address: candidate.schedule_id + " rich address",
+              primary_contact: "Primary contact", primary_phone: "Primary phone",
+              secondary_contact: "Secondary contact", secondary_phone: "Secondary phone",
+              area_region: "Region", time_window: "9-12", access_type: "Rear door",
+              key_required: true, trailer_restriction: "No trailer",
+              default_driver_name: "Default driver", route_group_name: "Shared Name",
+              status_notes: "Original status notes",
+            }));
+            Object.assign(state, {
+              activeWorkspace: "opshop",
+              activeCountrysideRouteTemplateDetailId: "",
+              countrysideOpShopPickupListError: "",
+              countrysideOpShopPickupScheduleCandidates: candidates,
+              countrysideOpShopPickupAssignedDriverSelections: drafts,
+              countrysideRouteFormMode: "", countrysideRouteForm: {},
+              countrysideRouteGroups: [
+                { route_group_id: "ROUTE-A", route_group_name: "Shared Name" },
+                { route_group_id: "ROUTE-B", route_group_name: "Shared Name" },
+              ],
+              countrysideRouteManagementError: "", countrysideRouteMemberships: memberships,
+              countrysideRouteTemplateFormMode: "", countrysideRouteTemplateForm: {},
+              countrysideRouteTemplateEditingScheduleId: "",
+              countrysideRouteTemplateMoveTargetRouteGroupId: "",
+              expandedCountrysideTemplateRouteGroups: expanded,
+              isCountrysideOpShopPickupListLoading: false,
+              isCountrysideOpShopPickupSaving: false, isCountrysideRouteTemplateSaving: false,
+              selectedCountrysideRouteGroupId: "ROUTE-A", opshopBoard: { drivers: [] },
+            });
+            let panel;
+            const calls = [];
+            const selected = [];
+            const actions = createCountrysideOpShopPickupActions({
+              state, loadBoard: () => { throw new Error("Opening inline UI reloaded the board"); },
+              renderBoard: () => { panel = module.createCountrysideRouteManagementPanel(callbacks); },
+            });
+            const callbacks = {
+              onAddRouteTemplate: () => calls.push("add:" + state.selectedCountrysideRouteGroupId),
+              onCancelRouteGroupForm: actions.cancelRouteGroupForm,
+              onCancelRouteTemplateForm: actions.cancelRouteTemplateForm,
+              onCloseRouteTemplateDetail: actions.closeRouteTemplateDetail,
+              onCreateRouteGroup: () => calls.push("create"),
+              onDisableRouteGroup: () => calls.push("disable"),
+              onMoveRouteTemplate: () => calls.push("move:" + state.countrysideRouteTemplateEditingScheduleId),
+              onOpenRouteTemplateDetail: actions.openRouteTemplateDetail,
+              onRemoveRouteTemplate: () => calls.push("remove:" + state.countrysideRouteTemplateEditingScheduleId),
+              onRenameRouteGroup: () => calls.push("rename"),
+              onSelectRouteGroup: async (id) => {
+                await Promise.resolve();
+                selected.push(id);
+                state.selectedCountrysideRouteGroupId = id;
+                state.countrysideRouteMemberships = memberships.filter((item) => item.route_group_id === id);
+              },
+              onStartAddRouteTemplate: actions.startAddRouteTemplate,
+              onStartDisableRouteGroup: actions.startDisableRouteGroup,
+              onStartMoveRouteTemplate: actions.startMoveRouteTemplate,
+              onStartNewRouteGroup: actions.startNewRouteGroup,
+              onStartRemoveRouteTemplate: actions.startRemoveRouteTemplate,
+              onStartRenameRouteGroup: actions.startRenameRouteGroup,
+              onToggleRouteGroup: () => { throw new Error("Opening inline UI toggled the accordion"); },
+              onUpdateRouteGroupForm: actions.updateRouteGroupForm,
+              onUpdateRouteTemplateForm: actions.updateRouteTemplateForm,
+            };
+            const render = () => { panel = module.createCountrysideRouteManagementPanel(callbacks); };
+            const body = (id) => panel.querySelectorAll(".opshop-route-group-accordion-item")
+              .find((item) => item.dataset.routeGroupId === id).querySelector(".opshop-route-group-accordion-body");
+            const row = (id) => panel.querySelectorAll(".opshop-route-group-member-row")
+              .find((item) => item.dataset.scheduleId === id);
+            const button = (node, label) => node.querySelectorAll("button")
+              .find((item) => item.textContent === label);
+            const dispatch = (node, type) => {
+              if (!node?.listeners[type]?.length) throw new Error("Missing callback for " + type);
+              node.listeners[type][0]({ preventDefault() {}, stopPropagation() {} });
+            };
+            const click = async (node, label) => {
+              dispatch(button(node, label), "click");
+              for (let i = 0; i < 4; i += 1) await Promise.resolve();
+            };
+            const assertNoPanels = () => {
+              if (panel.querySelectorAll(".opshop-route-template-inline-panel").length) {
+                throw new Error("Cancel/Close left inline content open");
+              }
+            };
+            const assertRowPanel = (id, className) => {
+              const inline = row(id).querySelector("." + className);
+              if (!inline || row(id).children[2] !== inline
+                  || panel.querySelectorAll(".opshop-route-template-inline-panel").length !== 1
+                  || panel.children.some((child) => child.classList.contains(className))
+                  || panel.querySelectorAll(".opshop-route-group-member-row")
+                    .some((item) => item.dataset.scheduleId !== id
+                      && item.querySelector(".opshop-route-template-inline-panel"))) {
+                throw new Error("Inline content is duplicated, global, or under the wrong member: " + id);
+              }
+              return inline;
+            };
+            render();
+            assertNoPanels();
+            await click(body("ROUTE-B"), "Add OP SHOP");
+            let form = body("ROUTE-B").querySelector(".opshop-route-template-form");
+            if (state.selectedCountrysideRouteGroupId !== "ROUTE-B" || selected.join("|") !== "ROUTE-B"
+                || !form || body("ROUTE-B").children[1] !== form
+                || !body("ROUTE-B").children[0].classList.contains("opshop-route-group-accordion-actions")
+                || !body("ROUTE-B").children[2].classList.contains("opshop-route-group-member-list")
+                || body("ROUTE-A").querySelector(".opshop-route-template-form")
+                || panel.querySelectorAll(".opshop-route-template-inline-panel").length !== 1
+                || panel.children.some((child) => child.classList.contains("opshop-route-template-form"))) {
+              throw new Error("Add form did not stay between the clicked group's actions and member list");
+            }
+            for (const label of [
+              "OP SHOP Name", "Suburb", "Street Address", "Area / Region",
+              "Primary Contact", "Primary Phone", "Secondary Contact", "Secondary Phone",
+              "Pickup Frequency", "Time Window", "Access Type", "Key Required",
+              "Trailer Restriction", "Default Driver", "Status Notes",
+            ]) {
+              if (!form.textContent.includes(label)) throw new Error("Add lost existing field: " + label);
+            }
+            const nameInput = form.querySelectorAll("input").find((input) => input.name === "name");
+            if (!nameInput.required) throw new Error("Add lost name validation");
+            nameInput.value = "New shop";
+            dispatch(nameInput, "input");
+            if (state.countrysideRouteTemplateForm.name !== "New shop") throw new Error("Add input callback lost");
+            dispatch(form, "submit");
+            await click(form, "Cancel");
+            assertNoPanels();
+
+            await click(row("SHOP-A"), "View");
+            let detail = assertRowPanel("SHOP-A", "opshop-route-template-detail-panel");
+            if (selected.join("|") !== "ROUTE-B|ROUTE-A" || !detail.textContent.includes("SHOP-A rich address")
+                || !detail.textContent.includes("Original status notes")) {
+              throw new Error("View did not await the correct group's rich membership data");
+            }
+            if (detail.querySelectorAll(".opshop-route-template-detail-field").length !== 15) {
+              throw new Error("View changed existing detail fields");
+            }
+            await click(row("SHOP-A"), "Move");
+            form = assertRowPanel("SHOP-A", "opshop-route-template-form");
+            if (panel.querySelector(".opshop-route-template-detail-panel")) throw new Error("Move left View open");
+            const target = form.querySelector("select");
+            if (target.children.some((option) => option.value === "ROUTE-A")
+                || !target.children.some((option) => option.value === "ROUTE-B")
+                || !button(form, "Move").disabled) {
+              throw new Error("Move changed source exclusion or target validation");
+            }
+            target.value = "ROUTE-B";
+            dispatch(target, "change");
+            if (state.countrysideRouteTemplateMoveTargetRouteGroupId !== "ROUTE-B") {
+              throw new Error("Move target callback lost");
+            }
+            form = assertRowPanel("SHOP-A", "opshop-route-template-form");
+            dispatch(form, "submit");
+
+            await click(row("SHOP-B"), "View");
+            detail = assertRowPanel("SHOP-B", "opshop-route-template-detail-panel");
+            if (panel.querySelector(".opshop-route-template-form")
+                || !detail.textContent.includes("SHOP-B rich address")) throw new Error("View B left Move A open");
+            await click(detail, "Close Detail");
+            assertNoPanels();
+            await click(body("ROUTE-B"), "Add OP SHOP");
+            await click(row("SHOP-A2"), "Move");
+            assertRowPanel("SHOP-A2", "opshop-route-template-form");
+            if (state.selectedCountrysideRouteGroupId !== "ROUTE-B") {
+              throw new Error("Move should not need to change the selected group for inline ownership");
+            }
+            await click(row("SHOP-A"), "Remove");
+            let confirmation = assertRowPanel("SHOP-A", "opshop-delete-confirmation");
+            if (!confirmation.textContent.includes("Remove Alpha from this route?")
+                || !confirmation.textContent.includes("This soft-disables the route template only;")
+                || !confirmation.textContent.includes("saved history are not deleted.")) {
+              throw new Error("Remove changed its existing confirmation wording");
+            }
+            await click(confirmation, "Remove from Route");
+            await click(confirmation, "Cancel");
+            assertNoPanels();
+            await click(row("SHOP-A2"), "View");
+            assertRowPanel("SHOP-A2", "opshop-route-template-detail-panel");
+            await click(body("ROUTE-A"), "Add OP SHOP");
+            if (panel.querySelector(".opshop-route-template-detail-panel")) throw new Error("Add left View open");
+            await click(body("ROUTE-A").querySelector(".opshop-route-template-form"), "Cancel");
+            assertNoPanels();
+
+            for (const [label, mode, expectedClass] of [
+              ["Add Route Group", "new", "opshop-route-group-form"],
+              ["Rename", "rename", "opshop-route-group-form"],
+              ["Disable", "disable", "opshop-delete-confirmation"],
+            ]) {
+              await click(panel.querySelector(".opshop-route-management-bar"), label);
+              const groupForm = panel.children[3];
+              if (state.countrysideRouteFormMode !== mode || !groupForm.classList.contains(expectedClass)
+                  || groupForm.classList.contains("opshop-route-template-inline-panel")) {
+                throw new Error("Route Group form placement/behavior changed: " + label);
+              }
+              assertNoPanels();
+              if (mode === "disable") {
+                await click(groupForm, "Disable Route");
+              } else {
+                dispatch(groupForm, "submit");
+              }
+              await click(groupForm, "Cancel");
+              if (state.countrysideRouteFormMode) throw new Error("Route Group Cancel callback lost");
+            }
+            if (calls.join("|") !== "add:ROUTE-B|move:SHOP-A|remove:SHOP-A|create|rename|disable") {
+              throw new Error("Template or Route Group callbacks changed: " + calls.join("|"));
+            }
+            if (state.expandedCountrysideTemplateRouteGroups !== expanded
+                || state.countrysideOpShopPickupAssignedDriverSelections !== drafts
+                || panel.querySelectorAll(".opshop-route-group-accordion-body").some((item) => item.hidden)
+                || panel.querySelectorAll(".opshop-route-group-accordion-toggle")
+                  .some((item) => item.attributes["aria-expanded"] !== "true")) {
+              throw new Error("Inline actions or Cancel/Close changed accordion state or assignment drafts");
+            }
+            """,
+            setup=r"""
+            class FakeNode {
+              constructor(tagName, text = "") {
+                this.tagName = tagName; this.children = []; this.attributes = {}; this.listeners = {};
+                this.dataset = {}; this.value = ""; this._text = text; this.className = "";
+                this.classList = {
+                  add: (...tokens) => { this.className += " " + tokens.join(" "); },
+                  contains: (token) => this.className.split(/\s+/).includes(token),
+                };
+              }
+              get textContent() { return this._text + this.children.map((child) => child.textContent || "").join(""); }
+              set textContent(value) { this._text = String(value ?? ""); }
+              append(...children) { this.children.push(...children); }
+              replaceChildren(...children) { this.children = children; this._text = ""; }
+              setAttribute(name, value) { this.attributes[name] = String(value); }
+              addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
+              querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+              querySelectorAll(selector) {
+                const matches = [];
+                const visit = (node) => {
+                  if (selector.startsWith(".") ? node.classList?.contains(selector.slice(1))
+                      : node.tagName === selector) matches.push(node);
+                  node.children?.forEach(visit);
+                };
+                this.children.forEach(visit);
+                return matches;
+              }
+            }
+            globalThis.document = {
+              createElement: (tag) => new FakeNode(tag),
+              createElementNS: (_namespace, tag) => new FakeNode(tag),
+              createTextNode: (text) => new FakeNode("#text", String(text)),
+            };
+            globalThis.window = {
+              location: { protocol: "http:" },
+              scrollTo: () => { throw new Error("Opening inline content scrolled the page"); },
+            };
+            globalThis.requestAnimationFrame = () => { throw new Error("Opening inline content scheduled scrolling"); };
+            globalThis.fetch = () => { throw new Error("Opening inline content made an unexpected API request"); };
+            """,
+        )
+
+    def test_countryside_template_actions_replace_conflicts_without_auto_scroll(self):
+        self._run_frontend_module_script(
+            "js/actions/opshop-countryside-pickup-actions.js",
+            r"""
+            const expanded = { "ROUTE-A": true, "ROUTE-B": true };
+            const drafts = { "TASK-A": "DRIVER-A" };
+            const state = {
+              selectedCountrysideRouteGroupId: "ROUTE-A",
+              countrysideRouteGroups: [{ route_group_id: "ROUTE-A" }],
+              expandedCountrysideTemplateRouteGroups: expanded,
+              countrysideOpShopPickupAssignedDriverSelections: drafts,
+            };
+            let renders = 0;
+            const actions = module.createCountrysideOpShopPickupActions({
+              state, loadBoard: () => { throw new Error("Panel opening reloaded board"); },
+              renderBoard: () => { renders += 1; },
+            });
+            const a = { schedule_id: "SHOP-A", name: "Alpha", route_group_id: "ROUTE-A" };
+            const b = { schedule_id: "SHOP-B", name: "Beta", route_group_id: "ROUTE-B" };
+            const assertMode = (mode, id = "") => {
+              if (state.countrysideRouteTemplateFormMode !== mode
+                  || state.countrysideRouteTemplateEditingScheduleId !== id
+                  || state.activeCountrysideRouteTemplateDetailId
+                  || state.countrysideRouteTemplateMoveTargetRouteGroupId) {
+                throw new Error("Conflicting template state remained in mode " + mode);
+              }
+            };
+            actions.openRouteTemplateDetail(a);
+            actions.startAddRouteTemplate();
+            assertMode("add");
+            actions.startMoveRouteTemplate(a);
+            assertMode("move", "SHOP-A");
+            actions.updateRouteTemplateForm("target_route_group_id", "ROUTE-B");
+            actions.openRouteTemplateDetail(b);
+            assertModeForDetail(b);
+            actions.startRemoveRouteTemplate(a);
+            assertMode("remove", "SHOP-A");
+            actions.startRemoveRouteTemplate(b);
+            assertMode("remove", "SHOP-B");
+            if (state.countrysideRouteTemplateForm.name !== "Beta"
+                || state.countrysideRouteTemplateForm.route_group_id !== "ROUTE-B") {
+              throw new Error("Remove lost the initiating template's fields");
+            }
+            actions.cancelRouteTemplateForm();
+            assertMode("");
+            actions.openRouteTemplateDetail(a);
+            actions.closeRouteTemplateDetail();
+            assertMode("");
+            state.selectedCountrysideRouteGroupId = "";
+            actions.startAddRouteTemplate();
+            if (!state.countrysideRouteManagementError || state.countrysideRouteTemplateFormMode) {
+              throw new Error("Invalid Add lost existing validation");
+            }
+            if (renders < 10 || state.expandedCountrysideTemplateRouteGroups !== expanded
+                || state.countrysideOpShopPickupAssignedDriverSelections !== drafts) {
+              throw new Error("Inline actions changed rendering, expansion or assignment drafts");
+            }
+            function assertModeForDetail(template) {
+              if (state.activeCountrysideRouteTemplateDetailId !== template.schedule_id
+                  || state.countrysideRouteTemplateFormMode
+                  || state.countrysideRouteTemplateEditingScheduleId
+                  || state.countrysideRouteTemplateMoveTargetRouteGroupId
+                  || Object.keys(state.countrysideRouteTemplateForm).length) {
+                throw new Error("View left a conflicting form or target selection open");
+              }
+            }
+            """,
+            setup=r"""
+            const forbidden = () => { throw new Error("Template opening caused scroll, DOM query or API access"); };
+            globalThis.window = { location: { protocol: "http:" }, scrollTo: forbidden };
+            globalThis.document = { querySelector: forbidden };
+            globalThis.requestAnimationFrame = forbidden;
+            globalThis.fetch = forbidden;
+            """,
+        )
+
+    def test_countryside_inline_panels_have_scoped_layout_and_no_opening_scroll_hooks(self):
+        actions = self._read("js/actions/opshop-countryside-pickup-actions.js")
+        for name in (
+            "startAddRouteTemplate",
+            "startMoveRouteTemplate",
+            "startRemoveRouteTemplate",
+            "openRouteTemplateDetail",
+        ):
+            body = actions.split(f"function {name}(", 1)[1].split("\n  function ", 1)[0]
+            for token in (
+                "smoothScroll",
+                "scrollIntoView",
+                "scrollTo",
+                "scrollTop",
+                "requestAnimationFrame",
+                "captureElementScroll",
+                "restoreElementScroll",
+                "restoreWindowScroll",
+            ):
+                self.assertNotIn(token, body, f"{name} must not automatically scroll")
+        css = self._read("styles.css")
+        inline_rule = css.split(
+            ".opshop-countryside-management-panel .opshop-route-template-inline-panel {", 1
+        )[1].split("}", 1)[0]
+        self.assertIn("grid-column: 1 / -1;", inline_rule)
+        self.assertIn("min-width: 0;", inline_rule)
+        self.assertNotIn("width:", inline_rule.replace("min-width:", ""))
+        self.assertIn(".opshop-route-group-member-row {\n    grid-template-columns: minmax(0, 1fr);", css)
+        self.assertIn(".opshop-list-form {\n    grid-template-columns: 1fr;", css)
+
+    def test_countryside_delete_keeps_authoritative_refresh_and_restores_scroll(self):
+        actions = self._read("js/actions/opshop-countryside-pickup-actions.js")
+        delete_block = actions.split(
+            "async function handleDeletePickupTask", 1
+        )[1].split("function updateAssignedDriverSelection", 1)[0]
+
+        for token in (
+            'captureElementScroll("#opshop-countryside-pickup-list-root")',
+            "captureWindowScroll()",
+            "apiDeleteOpShopPickup",
+            "await refreshPickupBoard()",
+            "restoreElementScroll",
+            "restoreWindowScroll",
+        ):
+            self.assertIn(token, delete_block)
+        self.assertLess(
+            delete_block.index("captureElementScroll"),
+            delete_block.index("apiDeleteOpShopPickup"),
+        )
+        self.assertLess(
+            delete_block.index("captureWindowScroll"),
+            delete_block.index("apiDeleteOpShopPickup"),
+        )
+        self.assertLess(
+            delete_block.index("await refreshPickupBoard()"),
+            delete_block.index("restoreElementScroll"),
+        )
+        self.assertLess(
+            delete_block.index("renderBoard();", delete_block.index("finally")),
+            delete_block.index("restoreElementScroll"),
+        )
 
     def test_opshop_trip_summary_pickup_cards_open_read_only_detail_modal(self):
         row_block = self.opshop_renderer.split(
@@ -3859,9 +6304,18 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
         self.assertIn("pickupDate: draft.pickup_date", route_card)
         self.assertIn("trigger: detailTrigger", route_card)
         self.assertIn("row.append(detailTrigger, controls, assignButton)", route_card)
-        self.assertIn('createDateField(\n      "Pickup date"', route_card)
-        self.assertIn('createSelect(\n      "Assigned to"', route_card)
-        self.assertIn('createTextField(\n      "Notes"', route_card)
+        self.assertIn(
+            'const pickupDateField = createDateField(\n    "Pickup date"',
+            route_card,
+        )
+        self.assertIn(
+            'const driverField = createSelect(\n    "Assigned to"',
+            route_card,
+        )
+        self.assertIn(
+            'const notesField = createTextField(\n    "Notes"',
+            route_card,
+        )
         self.assertIn('"Assign Route Group"', route_card)
 
     def test_countryside_route_group_drill_down_is_single_local_and_active_only(self):
@@ -5035,6 +7489,341 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             """
         )
 
+    def test_opshop_trip_summary_unassign_uses_post_response_without_refresh(self):
+        self._run_workspace_actions_script(
+            """
+            const returnedBoard = {
+              marker: "post-response",
+              pickup_date: "2026-06-24",
+              opshop_pickups: [],
+              drivers: [],
+            };
+            const staleBoard = {
+              marker: "stale-board",
+              pickup_date: "2026-06-24",
+              opshop_pickups: [{ pickup_task_id: "PICKUP-1" }],
+              drivers: [],
+            };
+            let getCalls = 0;
+            let postCalls = 0;
+            let navigationCalls = 0;
+            let staleResolve;
+            let useDeferredResponse = false;
+            const deferredResponse = new Promise((resolve) => {
+              staleResolve = resolve;
+            });
+            const state = {
+              isLoggedIn: true,
+              authSessionVersion: 7,
+              workspaceRoute: "opshop/trip-summary",
+              activeWorkspace: "opshop",
+              dispatchDate: "2026-06-23",
+              opshopTripSummaryDate: "2026-06-24",
+              opshopTripSummaryBoard: staleBoard,
+              opshopTripSummaryCollections: [],
+              opshopBoard: { marker: "task-pool", opshop_pickups: [] },
+              opshopPickupCollections: [],
+              opshopAssignmentDrafts: {
+                "PICKUP-1": "DRIVER-1",
+                "PICKUP-OTHER": "DRIVER-2",
+              },
+              countrysideRouteGroupDrafts: {},
+              opshopBusyActionKeys: {},
+              opshopActionError: "",
+            };
+            const api = {
+              getOpShopTripSummary: async () => {
+                getCalls += 1;
+                throw new Error("Trip Summary GET must not run after unassign");
+              },
+              getOpShopWorkspaceBoard: async () => {
+                getCalls += 1;
+                throw new Error("Task Pool GET must not run after unassign");
+              },
+              listOpShopPickupCollectionsByPickupDate: async () => {
+                getCalls += 1;
+                throw new Error("Collection GET must not run after unassign");
+              },
+              unassignOpShopWorkspacePickup: async (payload) => {
+                postCalls += 1;
+                if (payload.pickup_task_id !== "PICKUP-1"
+                    || Object.prototype.hasOwnProperty.call(payload, "dispatch_date")) {
+                  throw new Error("Trip Summary unassign sent the wrong scoped payload");
+                }
+                return useDeferredResponse ? deferredResponse : returnedBoard;
+              },
+            };
+            window.location.hash = "#opshop/trip-summary";
+            window.scrollX = 5;
+            window.scrollY = 480;
+            window.scrollTo = (x, y) => {
+              window.scrollX = x;
+              window.scrollY = y;
+            };
+            let renderCalls = 0;
+            const actions = createWorkspaceActions({
+              state,
+              renderWorkspace: () => {
+                renderCalls += 1;
+                window.scrollX = 0;
+                window.scrollY = 0;
+              },
+              api,
+              navigateWorkspaceRoute: () => {
+                navigationCalls += 1;
+              },
+            });
+
+            await actions.unassignOpShopPickup("PICKUP-1");
+            if (state.opshopTripSummaryBoard !== returnedBoard) {
+              throw new Error("POST response did not replace Trip Summary board in place");
+            }
+            if (state.opshopBoard.marker !== "task-pool") {
+              throw new Error("Trip Summary unassign polluted the Task Pool board");
+            }
+            if (Object.prototype.hasOwnProperty.call(state.opshopAssignmentDrafts, "PICKUP-1")
+                || state.opshopAssignmentDrafts["PICKUP-OTHER"] !== "DRIVER-2") {
+              throw new Error("Trip Summary unassign did not clear only the matching draft");
+            }
+            if (getCalls !== 0 || navigationCalls !== 0
+                || window.location.hash !== "#opshop/trip-summary") {
+              throw new Error("Trip Summary unassign refreshed or navigated");
+            }
+            if (postCalls !== 1 || renderCalls < 2
+                || window.scrollX !== 5 || window.scrollY !== 480) {
+              throw new Error("Trip Summary unassign lost POST/render/scroll behavior");
+            }
+            if (state.opshopTripSummaryDate !== "2026-06-24"
+                || state.workspaceRoute !== "opshop/trip-summary"
+                || state.opshopActionError
+                || Object.keys(state.opshopBusyActionKeys).length) {
+              throw new Error("Trip Summary unassign lost date/route/error/busy invariants");
+            }
+
+            useDeferredResponse = true;
+            state.opshopTripSummaryBoard = staleBoard;
+            state.opshopAssignmentDrafts["PICKUP-1"] = "DRIVER-1";
+            const staleAction = actions.unassignOpShopPickup("PICKUP-1");
+            state.opshopTripSummaryDate = "2026-06-25";
+            staleResolve({ marker: "obsolete-response", opshop_pickups: [] });
+            await staleAction;
+            if (state.opshopTripSummaryBoard !== staleBoard
+                || state.opshopAssignmentDrafts["PICKUP-1"] !== "DRIVER-1") {
+              throw new Error("Stale Trip Summary response replaced current state");
+            }
+            if (getCalls !== 0 || navigationCalls !== 0 || postCalls !== 2
+                || Object.keys(state.opshopBusyActionKeys).length) {
+              throw new Error("Stale Trip Summary unassign broke request guards");
+            }
+            """,
+            setup="""
+            globalThis.requestAnimationFrame = (callback) => {
+              callback();
+              return 1;
+            };
+            globalThis.setTimeout = () => {
+              throw new Error("Trip Summary unassign must not use a delay");
+            };
+            """,
+        )
+
+    def test_generated_opshop_task_pool_controls_are_locked_with_driver_text(self):
+        oncall_uri = (FRONTEND_ROOT / "js/render/opshop/opshop-oncall-renderer.js").as_uri()
+        countryside_uri = (
+            FRONTEND_ROOT / "js/render/opshop/opshop-countryside-renderer.js"
+        ).as_uri()
+        utils_uri = (FRONTEND_ROOT / "js/render/opshop/opshop-renderer-utils.js").as_uri()
+        self._run_frontend_module_script(
+            "js/render/opshop/opshop-regular-renderer.js",
+            f"""
+            const oncall = await import({oncall_uri!r});
+            const countryside = await import({countryside_uri!r});
+            const utils = await import({utils_uri!r});
+            const lockText = "Already generated to Driver One";
+            const state = {{
+              dispatchDate: "2026-07-24",
+              opshopBoard: {{
+                drivers: [{{ driver_id: "DRIVER-1", name: "Driver One" }}],
+                opshop_pickups: [],
+              }},
+              opshopAssignmentDrafts: {{ "PICKUP-LOCKED": "DRIVER-2" }},
+              countrysideRouteGroupDrafts: {{
+                "ROUTE-1": {{
+                  pickup_date: "2026-07-24",
+                  assigned_driver_id: "DRIVER-2",
+                  notes: "Stale draft",
+                }},
+              }},
+              opshopBusyActionKeys: {{}},
+            }};
+            const actions = {{
+              openOpShopPickupDetail: () => {{}},
+              startEditOpShopPickupTask: () => {{}},
+              startDeleteOpShopPickupTask: () => {{}},
+              updateOpShopAssignmentDraft: () => {{}},
+              unassignOpShopPickup: () => {{}},
+              updateCountrysideRouteGroupDraft: () => {{}},
+              assignCountrysideRouteGroup: () => {{}},
+            }};
+            const locked = {{
+              pickup_task_id: "PICKUP-LOCKED",
+              opshop_name: "Synthetic OP SHOP",
+              suburb: "COBURG",
+              street_address: "1 Test Street",
+              pickup_date: "2026-07-24",
+              run_type: "ON_CALL",
+              pickup_category: "NORMAL",
+              status: "ASSIGNED",
+              assigned_to_locked: true,
+              assignment_lock_reason: lockText,
+              is_assigned: true,
+              driver_id: "DRIVER-1",
+              assigned_driver_id: "DRIVER-1",
+              assigned_driver_name: "Driver One",
+            }};
+
+            const regularRow = module.createRegularPickupRow(
+              {{ ...locked, run_type: "REGULAR" }},
+              state,
+              actions,
+            );
+            const regularButtons = regularRow.querySelectorAll("button");
+            if (!regularRow.querySelector("select").disabled
+                || !regularButtons.find((button) => button.textContent === "Edit").disabled
+                || !regularButtons.find((button) => button.textContent === "Delete").disabled
+                || !regularRow.textContent.includes(lockText)) {{
+              throw new Error("Regular generated pickup controls/text are not locked");
+            }}
+
+            const oncallCard = oncall.createOncallPickupRow(locked, state, actions);
+            const oncallButtons = oncallCard.querySelectorAll("button");
+            for (const label of ["Edit", "Delete", "Unassign now"]) {{
+              if (!oncallButtons.find((button) => button.textContent === label)?.disabled) {{
+                throw new Error(`Oncall generated pickup left ${{label}} enabled`);
+              }}
+            }}
+            if (!oncallCard.querySelector("select").disabled
+                || !oncallCard.textContent.includes(lockText)) {{
+              throw new Error("Oncall generated pickup assignment/text are not locked");
+            }}
+
+            const countrysidePickup = {{
+              ...locked,
+              pickup_category: "COUNTRYSIDE",
+              route_group_id: "ROUTE-1",
+              route_group_name: "Country Route",
+            }};
+            state.opshopBoard.opshop_pickups = [countrysidePickup];
+            const routeForm = countryside.createRouteGroupAssignmentForm(
+              {{ route_group_id: "ROUTE-1", route_group_name: "Country Route" }},
+              new Map([["ROUTE-1", [{{ template_id: "TEMPLATE-1" }}]]]),
+              [countrysidePickup],
+              state,
+              actions,
+              () => {{}},
+            );
+            if (routeForm.querySelectorAll("input").some((input) => !input.disabled)
+                || !routeForm.querySelector("select").disabled
+                || !routeForm.querySelectorAll("button")
+                  .find((button) => button.textContent === "Assign Route Group")?.disabled
+                || !routeForm.textContent.includes(lockText)) {{
+              throw new Error("Countryside generated pickup mutation/text are not locked");
+            }}
+            if (utils.changedOpShopAssignments([locked], state).length !== 0) {{
+              throw new Error("Generated pickup remained eligible for bulk assignment");
+            }}
+
+            const unlocked = {{
+              ...locked,
+              pickup_task_id: "PICKUP-UNLOCKED",
+              assigned_to_locked: false,
+              assignment_lock_reason: null,
+            }};
+            const unlockedRegular = module.createRegularPickupRow(
+              {{ ...unlocked, run_type: "REGULAR" }},
+              state,
+              actions,
+            );
+            if (unlockedRegular.querySelector("select").disabled
+                || unlockedRegular.querySelectorAll("button")
+                  .find((button) => button.textContent === "Edit").disabled
+                || unlockedRegular.querySelectorAll("button")
+                  .find((button) => button.textContent === "Delete").disabled
+                || unlockedRegular.textContent.includes(lockText)) {{
+              throw new Error("Unlocked Regular pickup controls remained locked");
+            }}
+            const unlockedOncall = oncall.createOncallPickupRow(unlocked, state, actions);
+            if (unlockedOncall.querySelector("select").disabled) {{
+              throw new Error("Unlocked Oncall assignment remained disabled");
+            }}
+            for (const label of ["Edit", "Delete", "Unassign now"]) {{
+              if (unlockedOncall.querySelectorAll("button")
+                .find((button) => button.textContent === label)?.disabled) {{
+                throw new Error(`Unlocked Oncall pickup left ${{label}} disabled`);
+              }}
+            }}
+            """,
+            setup="""
+            class FakeNode {
+              constructor(tagName, text = "") {
+                this.tagName = tagName;
+                this.children = [];
+                this.attributes = {};
+                this.listeners = {};
+                this.dataset = {};
+                this.disabled = false;
+                this.value = "";
+                this._text = text;
+                this._className = "";
+                this.classList = {
+                  add: (...tokens) => {
+                    const classes = new Set(this._className.split(/\\s+/).filter(Boolean));
+                    tokens.forEach((token) => classes.add(token));
+                    this._className = [...classes].join(" ");
+                  },
+                  contains: (token) => this._className.split(/\\s+/).includes(token),
+                  toggle: (token, enabled) => {
+                    const classes = new Set(this._className.split(/\\s+/).filter(Boolean));
+                    enabled ? classes.add(token) : classes.delete(token);
+                    this._className = [...classes].join(" ");
+                    return enabled;
+                  },
+                };
+              }
+              get className() { return this._className; }
+              set className(value) { this._className = String(value || ""); }
+              get textContent() {
+                return this._text + this.children.map((child) => child.textContent || "").join("");
+              }
+              set textContent(value) { this._text = String(value ?? ""); }
+              append(...children) { this.children.push(...children); }
+              setAttribute(name, value) { this.attributes[name] = String(value); }
+              addEventListener(type, listener) {
+                (this.listeners[type] ||= []).push(listener);
+              }
+              querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+              querySelectorAll(selector) {
+                const matches = [];
+                const visit = (node) => {
+                  if (selector.startsWith(".")
+                    ? node.classList?.contains(selector.slice(1))
+                    : node.tagName === selector) {
+                    matches.push(node);
+                  }
+                  node.children?.forEach(visit);
+                };
+                this.children.forEach(visit);
+                return matches;
+              }
+            }
+            globalThis.document = {
+              createElement: (tagName) => new FakeNode(tagName),
+              createElementNS: (_namespace, tagName) => new FakeNode(tagName),
+              createTextNode: (text) => new FakeNode("#text", String(text)),
+            };
+            """,
+        )
+
     def test_trip_summary_empty_fallback_and_route_reload_use_shared_default(self):
         self._run_workspace_actions_script(
             """
@@ -5504,8 +8293,8 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             }
 
             actions.updateCountrysideRouteGroupDraft("ROUTE-1", "assigned_driver_id", "DRIVER-2");
-            if (state.countrysideRouteGroupDrafts["ROUTE-1"].pickup_date !== "2026-06-25") {
-              throw new Error("Countryside route-group draft did not default to new dispatch date");
+            if (state.countrysideRouteGroupDrafts["ROUTE-1"].pickup_date === state.dispatchDate) {
+              throw new Error("Countryside route-group draft still defaulted from dispatch date");
             }
             """
         )
@@ -5807,6 +8596,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             let migrationChecks = 0;
             const migrationError = new Error("Workspace migration required");
             migrationError.status = 409;
+            migrationError.code = "workspace_migration_required";
             const validationError = new Error("Driver is required");
             validationError.status = 400;
             const api = {
