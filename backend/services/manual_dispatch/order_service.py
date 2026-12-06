@@ -20,7 +20,7 @@ class OrderService:
         self.id_generator = id_generator
         self.area_resolver = area_resolver or DeliveryOrderAreaResolver(repository)
 
-    def create_order(self, request):
+    def create_order(self, request, *, order_id=None):
         suburb = clean_required_text(request.suburb, "suburb")
         delivery_date = clean_required_iso_date(
             request.delivery_date,
@@ -41,7 +41,7 @@ class OrderService:
         product_lines = normalize_product_detail_lines(request.product_lines)
 
         order = Order(
-            order_id=self.id_generator.generate_order_id(delivery_date),
+            order_id=order_id or self.id_generator.generate_order_id(delivery_date),
             invoice_number=clean_optional_text(request.invoice_number),
             order_no=clean_optional_text(request.order_no),
             company_name=clean_optional_text(request.company_name) or "",

@@ -208,7 +208,8 @@ class AttacheCurrentFutureFrontendTest(unittest.TestCase):
                 importable: false, selected: false, warnings: ["Needs review"] },
               { ...base, row_id: "DUP", terms_description: "C.O.D.",
                 outstanding_balance: 203.5, payment_eligibility: "PAYMENT_REQUIRED",
-                importable: false, selected: false, is_duplicate: true },
+                importable: false, selected: false, is_duplicate: true,
+                warnings: ["Duplicate import blocked for invoice 187705: existing split Delivery Docket order ORD-DOCKET-QA."] },
             ];
             const actions = new Proxy({}, { get: () => () => {} });
             const modal = createDeliveryAttacheCurrentFutureImportModal({
@@ -273,8 +274,9 @@ class AttacheCurrentFutureFrontendTest(unittest.TestCase):
               throw new Error("unknown terms presentation is incorrect");
             }
             if (attacheRowStatus(rows[4]) !== "Duplicate"
-                || !cardFor("DUP").querySelector("input").disabled) {
-              throw new Error("duplicate precedence changed");
+                || !cardFor("DUP").querySelector("input").disabled
+                || !cardFor("DUP").querySelector(".workspace-attache-warning-summary").textContent.includes("ORD-DOCKET-QA")) {
+              throw new Error("duplicate precedence changed or the conflicting order is hidden");
             }
             const directRow = { ...base, row_id: "DIRECT" };
             const directCard = createAttacheReviewRow(
@@ -815,14 +817,20 @@ class AttacheCurrentFutureFrontendTest(unittest.TestCase):
             }}
 
             commitResult = {{
-              imported_count: 0, skipped_count: 1,
-              skipped_rows: [{{ row_id: "READY", refresh_required: true }}],
+              imported_count: 0, skipped_count: 2,
+              skipped_rows: [
+                {{ row_id: "READY", refresh_required: true }},
+                {{ row_id: "OTHER", duplicate_conflict: true, reason: "Review existing order ORD-DOCKET-QA." }},
+              ],
             }};
             actions.toggleDeliveryAttacheCurrentFutureRow("READY", true);
             await actions.commitDeliveryAttacheCurrentFutureImport();
             if (!state.deliveryAttacheCurrentFutureImportState.error.includes(
                 "Refresh Today & Future Invoices before importing")) {{
               throw new Error("invalid/expired preview did not explain refresh requirement");
+            }}
+            if (!state.deliveryAttacheCurrentFutureImportState.error.includes("ORD-DOCKET-QA")) {{
+              throw new Error("commit-time duplicate did not report the existing order");
             }}
             if (previewCalls !== 0) throw new Error("expired proof triggered an automatic Attaché lookup");
 

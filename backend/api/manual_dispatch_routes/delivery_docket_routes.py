@@ -10,11 +10,15 @@ from backend.schemas import (
     to_dict,
 )
 from backend.services.manual_dispatch.delivery_docket_docx_parser import (
+    DELIVERY_DOCKET_DUPLICATE_WARNING,
     current_melbourne_business_date,
-    parse_delivery_docket_docx_bytes,
+    parse_delivery_docket_word_bytes,
     validate_delivery_docket_import_row,
+    verified_split_docket_identity,
     with_duplicate_warning,
 )
+from backend.services.manual_dispatch.legacy_word_text import MAX_WORD_BYTES
+from backend.services.manual_dispatch.import_duplicate_policy import find_import_duplicate_reason
 from backend.services.manual_dispatch.delivery_suburb_region_service import (
     apply_delivery_area_preview,
 )
@@ -23,16 +27,14 @@ from backend.services.manual_dispatch.workspace_migration_readiness_service impo
 )
 from backend.services.manual_dispatch_service import ManualDispatchService
 
-from .common import to_http_exception, with_logbook_actor
+from .common import operator_cookie_secret, to_http_exception, with_logbook_actor
 
 
 MAX_DELIVERY_DOCKET_DOCX_FILES = 30
 MAX_DELIVERY_DOCKET_IMPORT_ROWS = 30
-MAX_DELIVERY_DOCKET_DOCX_FILE_BYTES = 10 * 1024 * 1024
-SUPPORTED_DELIVERY_DOCKET_DOCX_CONTENT_TYPES = {
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/octet-stream",
-    "application/zip",
+SUPPORTED_DELIVERY_DOCKET_CONTENT_TYPES = {
+    ".docx": {"application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/zip"},
+    ".doc": {"application/msword", "application/x-ole-storage", "application/vnd.ms-word"},
 }
 
 
@@ -42,107 +44,101 @@ def create_delivery_docket_router(
 ) -> APIRouter:
     router = router or APIRouter()
 
-    def _existing_invoice_numbers():
-        service = get_service()
-        return {
-            order.invoice_number
-            for order in service.repository.list_orders()
-            if order.invoice_number
-        }
-
     async def _preview_delivery_docket_docx_import(files):
         if not files:
-            raise HTTPException(status_code=400, detail="At least one DOCX file is required.")
+            raise HTTPException(status_code=400, detail="At least one DOC or DOCX file is required.")
         if len(files) > MAX_DELIVERY_DOCKET_DOCX_FILES:
             raise HTTPException(
                 status_code=413,
                 detail=(
-                    "Delivery Docket DOCX import accepts at most "
+                    "Delivery Docket import accepts at most "
                     f"{MAX_DELIVERY_DOCKET_DOCX_FILES} files per batch."
                 ),
             )
 
         rows = []
-        existing_invoice_numbers = _existing_invoice_numbers()
+        repository = get_service().repository
+        secret = operator_cookie_secret()
+        seen_split_ids = set()
+        seen_row_ids = set()
         import_date = current_melbourne_business_date()
         for uploaded_file in files:
             filename = uploaded_file.filename or "delivery-docket.docx"
             try:
                 _validate_delivery_docket_upload_type(uploaded_file, filename)
-                payload = await uploaded_file.read(
-                    MAX_DELIVERY_DOCKET_DOCX_FILE_BYTES + 1
-                )
-                if len(payload) > MAX_DELIVERY_DOCKET_DOCX_FILE_BYTES:
+                payload = await uploaded_file.read(MAX_WORD_BYTES + 1)
+                if len(payload) > MAX_WORD_BYTES:
                     raise HTTPException(
                         status_code=413,
                         detail=(
-                            "Delivery Docket DOCX file exceeds the "
-                            f"{MAX_DELIVERY_DOCKET_DOCX_FILE_BYTES} byte limit: {filename}"
+                            "Delivery Docket file exceeds the "
+                            f"{MAX_WORD_BYTES} byte limit: {filename}"
                         ),
                     )
                 if not payload:
                     raise HTTPException(
                         status_code=400,
-                        detail=f"Delivery Docket DOCX file is empty: {filename}",
+                        detail=f"Delivery Docket file is empty: {filename}",
                     )
-                if not payload.startswith(b"PK"):
-                    raise ValueError("DOCX ZIP header is missing")
-                parsed = parse_delivery_docket_docx_bytes(
-                    payload,
-                    source_filename=filename,
-                    import_date=import_date,
+                parsed = parse_delivery_docket_word_bytes(payload, filename, import_date, split_proof_secret=secret)
+                prefix, order_id = verified_split_docket_identity(parsed, secret)
+                reason = find_import_duplicate_reason(
+                    repository, parsed.invoice_number, split_prefix=prefix, split_order_id=order_id,
                 )
-                if parsed.invoice_number and parsed.invoice_number in existing_invoice_numbers:
-                    parsed = with_duplicate_warning(parsed)
+                if reason or order_id in seen_split_ids:
+                    parsed = with_duplicate_warning(parsed, reason or DELIVERY_DOCKET_DUPLICATE_WARNING)
+                if order_id:
+                    seen_split_ids.add(order_id)
+                if parsed.row_id in seen_row_ids:
+                    parsed.row_id += f"-{len(rows)}"
+                seen_row_ids.add(parsed.row_id)
                 rows.append(apply_delivery_area_preview(parsed))
             except ValueError as error:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Invalid Delivery Docket DOCX file {filename}: {error}",
+                    detail=f"Invalid Delivery Docket file {filename}: {error}",
                 ) from error
             finally:
                 await uploaded_file.close()
         return DeliveryDocketDocxPreviewResponse(rows=rows)
 
-    def _commit_delivery_docket_docx_import(request, create_order):
+    def _commit_delivery_docket_docx_import(request, service):
         if len(request.rows or []) > MAX_DELIVERY_DOCKET_IMPORT_ROWS:
             raise HTTPException(
                 status_code=413,
                 detail=(
-                    "Delivery Docket DOCX import accepts at most "
+                    "Delivery Docket import accepts at most "
                     f"{MAX_DELIVERY_DOCKET_IMPORT_ROWS} rows per batch."
                 ),
             )
         created_orders = []
         skipped_rows = []
-        existing_invoice_numbers = _existing_invoice_numbers()
+        repository = service.repository
+        secret = operator_cookie_secret()
         for row in request.rows or []:
             row_id = row.row_id or row.docket_number or row.source_filename or "row"
             if not row.selected:
                 skipped_rows.append({"row_id": row_id, "reason": "Row was not selected for import."})
                 continue
-            if row.is_duplicate:
-                skipped_rows.append({
-                    "row_id": row_id,
-                    "reason": "Duplicate invoice number already exists.",
-                })
-                continue
-            if row.invoice_number and row.invoice_number in existing_invoice_numbers:
-                skipped_rows.append({
-                    "row_id": row_id,
-                    "reason": "Duplicate invoice number already exists.",
-                })
-                continue
             validation = validate_delivery_docket_import_row(row)
-            if not validation.importable:
-                skipped_rows.append({
-                    "row_id": row_id,
-                    "reason": "; ".join(validation.blocking_warnings),
-                })
-                continue
             try:
-                created = create_order(
-                    CreateOrderRequest(
+                prefix, order_id = verified_split_docket_identity(row, secret)
+                # Serialize duplicate checks and creation for each docket. The
+                # order primary key also protects a split retry after cancellation.
+                with repository._immediate_transaction():
+                    reason = find_import_duplicate_reason(
+                        repository, row.invoice_number, split_prefix=prefix, split_order_id=order_id,
+                    )
+                    if reason or row.is_duplicate:
+                        skipped_rows.append({
+                            "row_id": row_id, "reason": reason or DELIVERY_DOCKET_DUPLICATE_WARNING,
+                            "duplicate_conflict": True,
+                        })
+                        continue
+                    if not validation.importable:
+                        skipped_rows.append({"row_id": row_id, "reason": "; ".join(validation.blocking_warnings)})
+                        continue
+                    order_request = CreateOrderRequest(
                         invoice_number=row.invoice_number,
                         invoice_date=row.invoice_date,
                         order_no=row.order_no,
@@ -163,10 +159,13 @@ def create_delivery_docket_router(
                         note=row.note,
                         product_lines=row.product_lines,
                     )
-                )
+                    if order_id:
+                        created = service.delivery_application_service.create_delivery_order(
+                            order_request, docket_order_id=order_id,
+                        )
+                    else:
+                        created = service.create_delivery_order(order_request)
                 created_orders.append(to_dict(created))
-                if created.invoice_number:
-                    existing_invoice_numbers.add(created.invoice_number)
             except WorkspaceMigrationRequiredError:
                 raise
             except ValueError as error:
@@ -200,10 +199,7 @@ def create_delivery_docket_router(
             return with_logbook_actor(
                 service,
                 http_request,
-                lambda: _commit_delivery_docket_docx_import(
-                    request,
-                    service.create_delivery_order,
-                ),
+                lambda: _commit_delivery_docket_docx_import(request, service),
             )
         except ValueError as error:
             raise to_http_exception(error) from error
@@ -213,14 +209,13 @@ def create_delivery_docket_router(
 
 def _validate_delivery_docket_upload_type(uploaded_file, filename):
     content_type = (uploaded_file.content_type or "").split(";", 1)[0].strip().lower()
-    if not filename.lower().endswith(".docx") or (
-        content_type
-        and content_type not in SUPPORTED_DELIVERY_DOCKET_DOCX_CONTENT_TYPES
-    ):
+    extension = "." + filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    allowed_types = SUPPORTED_DELIVERY_DOCKET_CONTENT_TYPES.get(extension)
+    if allowed_types is None or content_type not in allowed_types | {"", "application/octet-stream"}:
         raise HTTPException(
             status_code=400,
             detail=(
-                "Unsupported Delivery Docket upload type; DOCX files are required: "
+                "Unsupported Delivery Docket upload type; DOC or DOCX files are required: "
                 f"{filename}"
             ),
         )

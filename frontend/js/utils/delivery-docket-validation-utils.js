@@ -28,11 +28,13 @@ export function revalidateDeliveryDocketRow(row) {
     .map(([_field, warning]) => warning);
   const loadWarnings = deliveryDocketLoadWarnings(row);
   const duplicateWarnings = row.is_duplicate ? [DUPLICATE_WARNING] : [];
+  const sourceReviewWarnings = row.source_review_warnings || [];
   const blockingWarnings = unique([
     ...productWarnings,
     ...requiredWarnings,
     ...loadWarnings,
     ...duplicateWarnings,
+    ...sourceReviewWarnings,
   ]);
   const unmanagedWarnings = (row.warnings || []).filter(
     (warning) => !isManagedValidationWarning(warning),
@@ -43,6 +45,7 @@ export function revalidateDeliveryDocketRow(row) {
     ...requiredWarnings,
     ...loadWarnings,
     ...duplicateWarnings,
+    ...sourceReviewWarnings,
   ]);
   const importable = blockingWarnings.length === 0;
   return {

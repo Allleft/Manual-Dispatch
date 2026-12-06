@@ -1,15 +1,22 @@
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from hashlib import sha1
+from hashlib import sha1, sha256
+import hmac
 from io import BytesIO
 import re
+from zipfile import BadZipFile, ZipFile
 
 from backend.schemas import DeliveryDocketDocxPreviewItem
 from backend.services.manual_dispatch.delivery_import_date import (
     current_melbourne_business_date,
     next_delivery_business_date,
 )
+from backend.services.manual_dispatch.import_duplicate_policy import (
+    DUPLICATE_INVOICE_WARNING as DELIVERY_DOCKET_DUPLICATE_WARNING,
+    SPLIT_DOCKET_ORDER_ID_PREFIX,
+)
+from backend.services.manual_dispatch.legacy_word_text import extract_legacy_word_text
 from backend.services.manual_dispatch.normalization import (
     clean_optional_text,
     normalize_product_detail_lines,
@@ -102,7 +109,6 @@ DELIVERY_DOCKET_LOAD_WARNING = "No pallet, loose bag, or carton load was found."
 DELIVERY_DOCKET_INVALID_LOAD_WARNING = (
     "Delivery load quantities must be whole non-negative numbers."
 )
-DELIVERY_DOCKET_DUPLICATE_WARNING = "Duplicate invoice number already exists."
 DELIVERY_DOCKET_FRACTIONAL_PRODUCT_WARNING_PREFIX = (
     "Product actual quantity is fractional ("
 )
@@ -120,6 +126,15 @@ class DeliveryDocketValidationResult:
 
 
 def extract_delivery_docket_docx_text(docx_bytes):
+    if not docx_bytes.startswith(b"PK\x03\x04"):
+        raise ValueError("DOCX ZIP header is missing")
+    try:
+        with ZipFile(BytesIO(docx_bytes)) as archive:
+            entries = archive.infolist()
+            if len(entries) > 2048 or sum(item.file_size for item in entries) > 64 * 1024 * 1024:
+                raise ValueError("Expanded Delivery Docket DOCX exceeds the parsing limit")
+    except BadZipFile as error:
+        raise ValueError("Invalid Delivery Docket DOCX archive") from error
     try:
         from docx import Document
         from docx.oxml.table import CT_Tbl
@@ -134,8 +149,8 @@ def extract_delivery_docket_docx_text(docx_bytes):
         parts = []
         for child in document.element.body.iterchildren():
             if isinstance(child, CT_P):
-                text = Paragraph(child, document).text.strip()
-                if text:
+                text = Paragraph(child, document).text
+                if text.strip():
                     parts.append(text)
             elif isinstance(child, CT_Tbl):
                 table = Table(child, document)
@@ -148,8 +163,8 @@ def extract_delivery_docket_docx_text(docx_bytes):
     except Exception as error:
         raise ValueError("Unable to read Delivery Docket DOCX text") from error
 
-    text = "\n".join(parts).strip()
-    if not text:
+    text = "\n".join(parts)
+    if not text.strip():
         raise ValueError("Delivery Docket DOCX did not contain extractable text")
     return text
 
@@ -166,12 +181,28 @@ def parse_delivery_docket_docx_bytes(
     )
 
 
+def parse_delivery_docket_word_bytes(payload, source_filename, import_date, *, split_proof_secret):
+    if source_filename.lower().endswith(".doc"):
+        text = extract_legacy_word_text(payload)
+    else:
+        text = extract_delivery_docket_docx_text(payload)
+    return parse_delivery_docket_text(text, source_filename, import_date,
+                                      split_proof_secret=split_proof_secret)
+
+
 def parse_delivery_docket_text(
     text,
     source_filename="delivery-docket.txt",
     import_date=None,
+    *,
+    split_proof_secret=None,
 ):
-    lines = _before_supplier_footer(_normalize_lines(text))
+    source_lines = _before_supplier_footer([line for line in text.splitlines() if line.strip()])
+    lines = _normalize_lines("\n".join(source_lines))
+    if lines and re.fullmatch(r"DELIVERY DOCKET NO\s*:\s*DATE OF DELIVERY", lines[0], re.IGNORECASE):
+        if any(_COLUMNAR_SHIP_TO.fullmatch(line) for line in lines):
+            return _parse_columnar_docket(source_lines, source_filename)
+        return _parse_ship_to_split_docket(lines, source_filename, split_proof_secret)
     docket_number, docket_reference = _parse_docket_header(lines)
     invoice_match = re.fullmatch(r"(?:INVOICE\s*#\s*)?(\d{6})", docket_reference or "", re.IGNORECASE)
     invoice_number = invoice_match.group(1) if invoice_match else None
@@ -247,6 +278,291 @@ def parse_delivery_docket_text(
     return apply_delivery_docket_validation(item)
 
 
+_COLUMNAR_SHIP_TO = re.compile(r"SHIP\s+TO\s*:\s+INVOICE\s+TO\s*:", re.IGNORECASE)
+_COLUMNAR_ORDER_HEADER = ("VENDOR CODE", "ACCT NO#", "PURCHASE ORDER#", "ORDER DATE")
+_COLUMNAR_PRODUCT_HEADER = ("PART NO#", "CUSTOMER PART #", "DESCRIPTION", "ORDER QTY", "SHIP QTY")
+_COLUMNAR_SECTION = re.compile(
+    r"^(?:PENDING STOCK\b|COMMENTS\s*:|SHIP VIA\s*:|APPROX\.? WEIGHT\b|"
+    r"NUMBER OF PALLETS\s*:|SHIPTIFY ID\b|DRIVER SIGNATURE\s*:)", re.IGNORECASE,
+)
+_COLUMNAR_GAP = re.compile(r" *\t[ \t]*| {2,}")
+_DOCKET_WHOLE_COUNT = r"(?:[0-9]{1,9}|[0-9]{1,3}(?:,[0-9]{3}){1,2})"
+_DOCKET_WEIGHT = r"(?:[0-9]{1,8}|[0-9]{1,3}(?:,[0-9]{3}){1,2})(?:\.[0-9]{1,3})?"
+_DOCKET_APPOINTMENT = re.compile(
+    r"(?:(?:MONDAY|TUESDAY|WEDNESDAY|THURSDAY|FRIDAY|SATURDAY|SUNDAY)\s+)?"
+    r"(?P<date>\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2}))"
+    r"(?:\s*@\s*(?P<time>.+))?", re.IGNORECASE,
+)
+
+
+def _docket_columns(line):
+    return [cell.strip() for cell in _COLUMNAR_GAP.split(line.strip()) if cell.strip()]
+
+
+def _columnar_sections(source_lines):
+    sections = {}
+    for index, line in enumerate(source_lines):
+        label = re.sub(r"\s+", " ", line.strip())
+        headings = tuple(cell.upper().rstrip(":") for cell in _docket_columns(line))
+        if _COLUMNAR_SHIP_TO.fullmatch(label):
+            sections.setdefault("ship_to", index)
+        elif headings == _COLUMNAR_ORDER_HEADER:
+            sections.setdefault("order", index)
+        elif headings == _COLUMNAR_PRODUCT_HEADER:
+            sections.setdefault("products", index)
+    return sections
+
+
+def _parse_columnar_docket(source_lines, filename):
+    reference = re.match(r"^([0-9]{1,16})\s*/\s*([0-9]{1,16})(?=\s|$)", source_lines[1].strip())
+    if not reference:
+        raise ValueError("Delivery Docket header needs separate docket and invoice numbers")
+    docket, invoice = reference.groups()
+    sections = _columnar_sections(source_lines)
+    ship_to = sections["ship_to"]
+    section_end = min((i for i in sections.values() if i > ship_to), default=len(source_lines))
+    destination = []
+    for line in source_lines[ship_to + 1:section_end]:
+        # A leading tab can indicate a billing-only continuation paragraph.
+        physical = line.split("\t", 1)[0] if "\t" in line else re.split(r" {3,}", line, maxsplit=1)[0]
+        physical = physical.strip()
+        if physical:
+            destination.append(re.sub(r"\s+", " ", physical))
+    locality = re.fullmatch(
+        r"(.+?) (VIC|NSW|QLD|SA|WA|TAS|NT|ACT) ([0-9]{4})", destination[-1], re.IGNORECASE,
+    ) if len(destination) >= 3 else None
+    company = destination[0] if locality else None
+    street = ", ".join(destination[1:-1]) if locality else None
+    suburb, state, postcode = locality.groups() if locality else (None, None, None)
+    state = state.upper() if state else None
+
+    order_no = None
+    if "order" in sections and sections["order"] + 1 < len(source_lines):
+        values = _docket_columns(source_lines[sections["order"] + 1])
+        if (len(values) in (3, 4) and re.fullmatch(r"[0-9]+", values[1])
+                and re.fullmatch(r"[A-Z0-9][A-Z0-9./_-]*", values[2], re.IGNORECASE)
+                and not _DOCKET_APPOINTMENT.fullmatch(values[2])):
+            order_no = values[2]
+
+    warnings = []
+    review_warnings = []
+    lines = _normalize_lines("\n".join(source_lines))
+    pallets, repeated = _columnar_pallets(lines, review_warnings)
+    delivery_date, start_time = _columnar_appointments(source_lines[1].strip()[reference.end():], repeated, review_warnings)
+    products = _columnar_products(source_lines, sections.get("products"), review_warnings)
+    _check_columnar_weight(lines, products, warnings)
+    note = [f"Delivery Docket: {docket}"]
+    shiptify = next((m[1] for line in lines if (m := re.fullmatch(r"SHIPTIFY\s+ID\s*#?\s*:?\s*([A-Z0-9-]+)", line, re.IGNORECASE))), None)
+    if shiptify:
+        note.append(f"SHIPTIFY ID: {shiptify}")
+    if delivery_date:
+        note.append(f"Delivery appointment: {delivery_date}" + (f" {start_time}" if start_time else ""))
+    for index, line in enumerate(lines):
+        if match := re.match(r"^COMMENTS\s*:\s*(.*)", line, re.IGNORECASE):
+            comments = [match[1]] if match[1] else []
+            for continuation in lines[index + 1:]:
+                if _COLUMNAR_SECTION.match(continuation):
+                    break
+                comments.append(continuation)
+            if comments:
+                note.append("Comments: " + "\n".join(comments))
+            break
+    if state:
+        note.append(f"Delivery state: {state}")
+
+    return apply_delivery_docket_validation(DeliveryDocketDocxPreviewItem(
+        row_id=_row_id(filename, docket), source_filename=filename, docket_number=docket,
+        docket_reference=invoice, invoice_number=invoice, order_no=order_no, delivery_mode="DIRECT",
+        company_name=company, delivery_address=street, suburb=suburb, delivery_state=state, postcode=postcode,
+        delivery_date=delivery_date, start_time=start_time, pallet_quantity=pallets,
+        product_lines=products, note="\n".join(note), warnings=warnings, source_review_warnings=review_warnings,
+    ))
+
+
+def _columnar_pallets(lines, review_warnings):
+    values = []
+    for index, line in enumerate(lines):
+        if heading := re.match(r"^NUMBER OF PALLETS\s*:\s*(.*)", line, re.IGNORECASE):
+            value = heading[1] or (lines[index + 1] if index + 1 < len(lines) else "")
+            values.append(value)
+    if len(values) == 1:
+        match = re.fullmatch(rf"({_DOCKET_WHOLE_COUNT})(?:\s+PALLETS?)?(?=\s|$)\s*(.*)", values[0], re.IGNORECASE)
+        if match:
+            return int(match[1].replace(",", "")), match[2]
+    review_warnings.append("Number of Pallets is missing or ambiguous. Correct the source docket and upload it again.")
+    return 0, ""
+
+
+def _columnar_appointments(header, repeated, review_warnings):
+    def appointment(text, section, *, allow_time_only=False):
+        text = text.strip()
+        if match := _DOCKET_APPOINTMENT.fullmatch(text):
+            day = _parse_date(match["date"])
+            time = _parse_clock_time(match["time"]) if match["time"] else None
+            if day and (not match["time"] or time):
+                return day.isoformat(), time
+        elif allow_time_only and text.startswith("@"):
+            if time := _parse_clock_time(text[1:]):
+                return None, time
+        review_warnings.append(f"Invalid delivery date or appointment time in {section}: {text or 'blank'}. Correct the source docket and upload it again.")
+        return None, None
+
+    day, time = appointment(header, "DATE OF DELIVERY")
+    if repeated:
+        other_day, other_time = appointment(repeated, "Number of Pallets", allow_time_only=True)
+        if day and other_day and day != other_day:
+            review_warnings.append(f"Conflicting delivery dates ({day} and {other_day}). Correct the source docket and upload it again.")
+            day = None
+        if time and other_time and time != other_time:
+            review_warnings.append(f"Conflicting appointment times ({time} and {other_time}). Correct the source docket and upload it again.")
+            time = None
+        else:
+            time = time or other_time
+    return day, time
+
+
+def _columnar_products(source_lines, header_index, review_warnings):
+    products = []
+    if header_index is not None:
+        for line in source_lines[header_index + 1:]:
+            if _COLUMNAR_SECTION.match(line.strip()):
+                break
+            values = _docket_columns(line)
+            if len(values) != 5 or not re.fullmatch(_DOCKET_WHOLE_COUNT, values[-1]):
+                review_warnings.append("A product row has a blank or ambiguous SHIP QTY. Correct the source docket and upload it again.")
+                continue
+            code, _, description, ordered, shipped = values
+            if (not re.fullmatch(r"[A-Z0-9][A-Z0-9./_-]*", code, re.IGNORECASE)
+                    or not re.fullmatch(_DOCKET_WHOLE_COUNT, ordered)):
+                review_warnings.append("A product row has ambiguous PART NO#, ORDER QTY or SHIP QTY columns. Correct the source docket and upload it again.")
+                continue
+            quantity = int(shipped.replace(",", ""))
+            if not quantity:
+                continue
+            weights = re.findall(rf"(?<![\w.,])({_DOCKET_WEIGHT})\s*KGS?\b", description, re.IGNORECASE)
+            weight = Decimal(weights[0].replace(",", "")) if len(weights) == 1 else 0
+            if re.search(r"\d\s*[-/x×]\s*\d|\b(?:PACK OF|CASE OF|LOT OF)\b", description, re.IGNORECASE):
+                weight = 0
+            actual = quantity * weight if weight else quantity
+            unit = "KG" if weight else "UNIT"
+            bag = re.search(r"\bBAGS?\b", description, re.IGNORECASE) and not re.search(
+                r"\b(?:BOX|BOXES|CARTONS?|CASES?|PALLETS?)\b", description, re.IGNORECASE,
+            )
+            products.append({
+                "product_code": code.upper(), "product_name": description,
+                "quantity": int(actual) if int(actual) == actual else float(actual), "unit": unit,
+                "package_quantity": quantity, "package_unit": "BAG10" if weight == 10 and bag else "UNIT",
+            })
+    if not products and not review_warnings:
+        review_warnings.append("No shipped product rows were found. Correct the source docket and upload it again.")
+    return products
+
+
+def _check_columnar_weight(lines, products, warnings):
+    if not products or any(product["unit"] != "KG" for product in products):
+        return
+    for line in lines:
+        if match := re.fullmatch(rf"APPROX\.? WEIGHT\s*:?\s*({_DOCKET_WEIGHT})\s*KGS?", line, re.IGNORECASE):
+            reference = Decimal(match[1].replace(",", ""))
+            actual = sum(Decimal(str(product["quantity"])) for product in products)
+            # Allow rounding or pallet tare in an explicitly approximate total.
+            if abs(reference - actual) > max(Decimal(10), reference * Decimal("0.05")):
+                warnings.append(f"Approx Weight {reference:g} KG differs from calculated shipped weight {actual:g} KG. Review the shipment weight.")
+            return
+
+
+_SPLIT_DOCKET_NUMBER = r"([0-9]{1,16})-([1-9][0-9]?)"
+_SPLIT_HEADER = re.compile(
+    rf"{_SPLIT_DOCKET_NUMBER}\s*/\s*([0-9]{{1,16}})\s+DELIVERY\s+"
+    rf"(?:MONDAY|TUESDAY|WEDNESDAY|THURSDAY|FRIDAY|SATURDAY|SUNDAY)\s+{DATE_PATTERN.pattern}"
+    r"(?:\s+@\s*(\d{1,2}(?::\d{2})?\s*(?:AM|PM)?))?\s+DELIVERY\s+([1-9][0-9]?)\s+OF\s+([1-9][0-9]?)",
+    re.IGNORECASE,
+)
+
+
+def _parse_ship_to_split_docket(lines, filename, secret):
+    def match_one(pattern, label):
+        matches = [match for line in lines if (match := re.fullmatch(pattern, line, re.IGNORECASE))]
+        if len(matches) != 1:
+            raise ValueError(f"Split Delivery Docket needs one unambiguous {label}")
+        return matches[0]
+
+    header = _SPLIT_HEADER.fullmatch(lines[1]) if len(lines) > 1 else None
+    if not header:
+        raise ValueError("Split Delivery Docket number, invoice, delivery date or sequence is missing")
+    base, suffix, invoice, date_text, clock, part, total = header.groups()
+    delivery_date = _parse_date(date_text)
+    start_time = _parse_clock_time(clock) if clock else None
+    if suffix != part or not 1 <= int(part) <= int(total) or int(total) < 2 or not delivery_date or (clock and not start_time):
+        raise ValueError("Invalid split Delivery Docket date, time or sequence")
+
+    # The PO field on these forms can contain an image. Only the confirmed
+    # Ship To, destination and container establish the split group.
+    ship_to = [i for i, line in enumerate(lines) if line.upper() == "SHIP TO:"]
+    destination = lines[ship_to[0] + 1:ship_to[0] + 6] if len(ship_to) == 1 else []
+    if len(destination) != 5 or destination[1].upper() != "NEW ADDRESS:":
+        raise ValueError("Split Delivery Docket Ship To address is incomplete")
+    company, _, entry, street, locality = destination
+    location = re.fullmatch(r"(.+?) (VIC|NSW|QLD|SA|WA|TAS|NT|ACT) ([0-9]{4})", locality, re.IGNORECASE)
+    if not location or not PROFILE_INSTRUCTION_PATTERN.match(entry) or not STREET_PATTERN.search(street):
+        raise ValueError("Split Delivery Docket street, entry instruction or locality is invalid")
+    suburb, state, postcode = location.groups()
+    container = match_one(r"CONTAINER#\s*([A-Z0-9]+)", "container reference")[1]
+
+    match_one(r"PART NUMBER\s+QT{1,2}Y\s+SUPPLIED", "part and supplied quantity heading")
+    part_line = match_one(r"PART#\s*([A-Z0-9]+(?:-[A-Z0-9]+)*)(.*)", "part number")
+    product_code, tail = part_line.groups()
+    units = match_one(r"(?:PART#\s+.+?\s+)?([0-9]{1,8})\s+UNITS?", "supplied unit count")
+    count = int(units[1])
+    description = match_one(r"DESCRIPTION:\s*(.+?)(?:\s+[0-9]{1,8}\s+PALLETS?)?", "description")[1]
+    pallets = match_one(r"(?:DESCRIPTION:\s+.+?\s+)?([0-9]{1,8})\s+PALLETS?", "pallet count")
+    if not count or not int(pallets[1]):
+        raise ValueError("Split Delivery Docket units and pallets must be positive")
+    # A trailing 10KG description and matching -10 part variant both support
+    # a per-unit weight. Otherwise retain actual and packaging units as UNIT.
+    weights = re.findall(r"(?<![\d.])\d+(?:\.\d+)?\s*KGS?\b", description, re.IGNORECASE)
+    has_ten_kg_weight = (len(weights) == 1 and product_code.endswith("-10")
+                         and re.search(r"(?<![\d.])10\s*KGS?$", description, re.IGNORECASE))
+    docket = f"{base}-{part}"
+    note = [f"Delivery Docket: {docket}", f"Delivery {part} of {total}", entry, f"Delivery state: {state.upper()}"]
+    if re.search(r"\bFINAL DELIVERY\b.*\bALL STOCK FROM ORDER HAS BEEN DELIVERED\b", tail, re.IGNORECASE):
+        note.append("Final delivery - all stock from order has been delivered.")
+    group_fields = (invoice, base, total, company, street, suburb, state, postcode, container)
+    group = sha256("\0".join(value.upper() for value in group_fields).encode("utf-8")).hexdigest()
+    return apply_delivery_docket_validation(DeliveryDocketDocxPreviewItem(
+        row_id=_row_id(filename, docket), source_filename=filename, docket_number=docket,
+        docket_reference=invoice, invoice_number=invoice, delivery_mode="DIRECT",
+        delivery_state=state.upper(), company_name=company, delivery_address=street,
+        suburb=suburb, postcode=postcode, delivery_date=delivery_date.isoformat(), start_time=start_time,
+        pallet_quantity=int(pallets[1]), note="\n".join(note),
+        product_lines=[{"product_code": product_code, "product_name": description,
+                        "quantity": count * 10 if has_ten_kg_weight else count,
+                        "unit": "KG" if has_ten_kg_weight else "UNIT",
+                        "package_quantity": count, "package_unit": "UNIT"}],
+        split_delivery_proof=_split_proof(group, invoice, docket, secret) if secret else None,
+    ))
+
+
+def _split_proof(group, invoice, docket, secret):
+    message = f"delivery-docket-split-v1:{group}:{invoice}:{docket}".encode("utf-8")
+    return f"{group}.{hmac.new(secret, message, sha256).hexdigest()}"
+
+
+def verified_split_docket_identity(row, secret):
+    proof = row.split_delivery_proof
+    if proof is None:
+        return None, None
+    docket = re.fullmatch(_SPLIT_DOCKET_NUMBER, row.docket_number or "")
+    if (not re.fullmatch(r"[0-9a-f]{64}\.[0-9a-f]{64}", proof) or not docket
+            or not re.fullmatch(r"[0-9]{1,16}", row.invoice_number or "")):
+        raise ValueError("Split docket identity could not be verified. Preview the source file again.")
+    group = proof.split(".", 1)[0]
+    if not hmac.compare_digest(proof, _split_proof(group, row.invoice_number, row.docket_number, secret)):
+        raise ValueError("Split docket identity could not be verified. Preview the source file again.")
+    prefix = f"{SPLIT_DOCKET_ORDER_ID_PREFIX}{group[:32]}-"
+    return prefix, prefix + docket[2]
+
+
 def validate_delivery_docket_import_row(row):
     product_warnings = _delivery_docket_product_warnings(
         _delivery_docket_row_value(row, "product_lines", [])
@@ -257,6 +573,7 @@ def validate_delivery_docket_import_row(row):
         if not clean_optional_text(_delivery_docket_row_value(row, field_name))
     ]
     load_warnings = _delivery_docket_load_warnings(row)
+    source_review_warnings = list(_delivery_docket_row_value(row, "source_review_warnings", []) or [])
     duplicate_warnings = (
         [DELIVERY_DOCKET_DUPLICATE_WARNING]
         if bool(_delivery_docket_row_value(row, "is_duplicate", False))
@@ -267,6 +584,7 @@ def validate_delivery_docket_import_row(row):
         *required_warnings,
         *load_warnings,
         *duplicate_warnings,
+        *source_review_warnings,
     ]))
     unmanaged_warnings = [
         warning
@@ -279,6 +597,7 @@ def validate_delivery_docket_import_row(row):
         *required_warnings,
         *load_warnings,
         *duplicate_warnings,
+        *source_review_warnings,
     ]))
     importable = not blocking_warnings
     return DeliveryDocketValidationResult(
@@ -297,10 +616,11 @@ def apply_delivery_docket_validation(item):
     return item
 
 
-def with_duplicate_warning(item):
+def with_duplicate_warning(item, reason=DELIVERY_DOCKET_DUPLICATE_WARNING):
     duplicate = replace(
         item,
         is_duplicate=True,
+        warnings=[*item.warnings, reason],
     )
     return apply_delivery_docket_validation(duplicate)
 
@@ -440,7 +760,7 @@ def _parse_date(raw_value):
             return date.fromisoformat(value)
         except ValueError:
             return None
-    match = re.fullmatch(r"(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})", value)
+    match = re.fullmatch(r"(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})", value)
     if not match:
         return None
     day, month, year = (int(part) for part in match.groups())
@@ -793,7 +1113,7 @@ def _window_match_times(match):
 
 
 def _parse_clock_time(value):
-    match = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?", value.strip(), re.IGNORECASE)
+    match = re.fullmatch(r"(\d{1,2})(?:[.:](\d{2}))?\s*(AM|PM)?", value.strip(), re.IGNORECASE)
     if not match:
         return None
     hour = int(match.group(1))
@@ -1006,7 +1326,7 @@ def _forward_address_parts(profile):
 def _before_supplier_footer(lines):
     result = []
     for line in lines:
-        if _is_supplier_footer(line):
+        if _is_supplier_footer(line.strip()):
             break
         result.append(line)
     return result

@@ -107,7 +107,7 @@ export function createDeliveryImportSourceChooser(actions) {
     ),
     createImportSourceChoice(
       "Import Delivery Docket",
-      "Import Delivery Docket DOCX files.",
+      "Import Delivery Docket DOC or DOCX files.",
       "cloud-upload",
       () => actions.chooseDeliveryImportSource("docket"),
     ),
@@ -448,7 +448,7 @@ export function createDeliveryDocketImportModal(importState, actions) {
     actions.closeDeliveryAttacheImport,
     {
       eyebrow: "Delivery Order Import",
-      subtitle: "Upload DOCX dockets, review extracted values, then confirm selected imports.",
+      subtitle: "Upload DOC or DOCX dockets, review extracted values, then confirm selected imports.",
       iconName: "cloud-upload",
       width: "import",
     },
@@ -473,7 +473,7 @@ export function createDeliveryDocketFileStep(importState, actions) {
   controls.className = "workspace-modal-section workspace-attache-file-step workspace-docket-file-step";
   controls.append(createSectionHeading(
     "Step 1: Select Delivery Dockets",
-    "DOCX files only. Choose one or more Delivery Docket documents.",
+    "Choose one or more Delivery Docket DOC or DOCX files.",
   ));
   const dropZone = document.createElement("div");
   dropZone.className = "workspace-attache-dropzone";
@@ -514,7 +514,7 @@ export function createDeliveryDocketFileStep(importState, actions) {
   });
   const fileInput = document.createElement("input");
   fileInput.type = "file";
-  fileInput.accept = "application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx";
+  fileInput.accept = ".doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
   fileInput.multiple = true;
   fileInput.className = "visually-hidden-file-input";
   fileInput.id = "delivery-docket-file-input";
@@ -523,19 +523,19 @@ export function createDeliveryDocketFileStep(importState, actions) {
   const fileButton = document.createElement("label");
   fileButton.className = "button-secondary workspace-action-button workspace-file-select-button";
   fileButton.setAttribute("for", fileInput.id);
-  fileButton.append(createIcon("document"), document.createTextNode("Choose DOCX files"));
+  fileButton.append(createIcon("document"), document.createTextNode("Choose Word files"));
   const selected = document.createElement("strong");
   selected.textContent = `${(importState.files || []).length} file${(importState.files || []).length === 1 ? "" : "s"} selected`;
   const helper = document.createElement("p");
   helper.className = "workspace-muted";
-  helper.textContent = "Drop DOCX files here, or use Choose DOCX files.";
+  helper.textContent = "Drop DOC or DOCX files here, or use Choose Word files.";
   dropZone.append(fileInput, fileButton, selected, helper);
   const fileList = document.createElement("div");
   fileList.className = "workspace-attache-file-list";
   (importState.files || []).forEach((file, index) => {
     const chip = document.createElement("span");
     chip.className = "workspace-file-chip";
-    chip.append(document.createTextNode(file.name || `DOCX ${index + 1}`));
+    chip.append(document.createTextNode(file.name || `Word file ${index + 1}`));
     chip.append(createActionButton(
       "Remove",
       () => actions.removeDeliveryDocketImportFile(index),
@@ -655,9 +655,8 @@ export function createDeliveryDocketReviewRow(row, importState, actions) {
   );
   const warning = document.createElement("p");
   warning.className = "workspace-attache-warning-summary";
-  warning.textContent = row.is_duplicate
-    ? "Duplicate invoice already exists and cannot be selected."
-    : (row.warnings || []).join("; ");
+  warning.textContent = (row.warnings || []).join("; ")
+    || (row.is_duplicate ? "Duplicate invoice already exists and cannot be selected." : "");
   const expand = createActionButton(expanded ? "Collapse" : "Expand", () => {
     const scrollBody = card.closest(".workspace-modal-body");
     const scrollTop = scrollBody?.scrollTop || 0;
@@ -697,6 +696,7 @@ export function createDeliveryDocketExpandedEditor(row, actions) {
       createInlineMeta("Delivery Docket Number", row.docket_number),
       createInlineMeta("Docket Reference", row.docket_reference),
       createInlineMeta("Delivery Mode", row.delivery_mode),
+      ...(row.delivery_state ? [createInlineMeta("Delivery State", row.delivery_state)] : []),
     ]),
     createAttacheExpandedEditor(row, docketActionAdapter(actions)),
   );
@@ -997,9 +997,8 @@ export function createAttacheReviewRow(row, importState, actions) {
   );
   const warning = document.createElement("p");
   warning.className = "workspace-attache-warning-summary";
-  warning.textContent = row.is_duplicate
-    ? "Duplicate invoice already exists and cannot be selected."
-    : (row.warnings || []).join("; ");
+  warning.textContent = (row.warnings || []).join("; ")
+    || (row.is_duplicate ? "Duplicate invoice already exists and cannot be selected." : "");
   const expand = createActionButton(expanded ? "Collapse" : "Expand", () => {
     const scrollBody = card.closest(".workspace-modal-body");
     const scrollTop = scrollBody?.scrollTop || 0;

@@ -180,7 +180,9 @@ before classifying the authenticated snapshot, then performs the existing
 duplicate checks. It never calls the Bridge. Changed facts, missing/invalid
 proofs and expired previews fail closed and require staff to refresh the
 preview. Ordinary product/address/note edits remain outside the payment proof.
-PDF, Delivery Docket and Direct Attaché have no proof requirement.
+This payment proof applies only to Today & Future. The Delivery Docket
+import separately verifies the source identity when accepting split
+deliveries on one invoice.
 
 Proofs reuse the existing `operator_cookie_secret()` loader and
 `MANUAL_DISPATCH_AUTH_COOKIE_SECRET`, with domain separation from auth-cookie

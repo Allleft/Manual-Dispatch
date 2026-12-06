@@ -19,7 +19,8 @@ class DeliveryDocketFrontendTest(unittest.TestCase):
         self.assertIn("Import Delivery Document", renderer)
         self.assertIn("Import Attaché PDF", renderer)
         self.assertIn("Import Delivery Docket", renderer)
-        self.assertIn("Import Delivery Docket DOCX files.", renderer)
+        self.assertIn("Import Delivery Docket DOC or DOCX files.", renderer)
+        self.assertIn('fileInput.accept = ".doc,.docx,application/msword,', renderer)
         self.assertIn("createDeliveryDocketReviewRow", renderer)
         self.assertIn('createInlineMeta("Docket", row.docket_number)', renderer)
         self.assertIn('createFormSection("Source Information"', renderer)
@@ -92,10 +93,13 @@ class DeliveryDocketFrontendTest(unittest.TestCase):
 
             actions.updateDeliveryDocketImportFiles([
               { name: "4373.docx", type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+              { name: "4496-1.DOC", type: "application/msword" },
+              { name: "4496-2.doc", type: "" },
               { name: "wrong.pdf", type: "application/pdf" },
-            ]);
-            if (state.deliveryDocketImportState.files.length !== 1) throw new Error("DOCX filter failed");
-            if (!state.deliveryDocketImportState.error.includes("non-DOCX")) throw new Error("rejection message missing");
+              { name: "wrong.doc", type: "application/pdf" },
+            ], { source: "drop" });
+            if (state.deliveryDocketImportState.files.length !== 3) throw new Error("Word file filter failed");
+            if (!state.deliveryDocketImportState.error.includes("2 unsupported files")) throw new Error("rejection message missing");
             await actions.previewDeliveryDocketImport();
             if (previews !== 1 || state.deliveryDocketImportState.step !== "review") {
               throw new Error("Docket preview path failed");
@@ -276,6 +280,13 @@ class DeliveryDocketFrontendTest(unittest.TestCase):
             edit("company_name", "UNITED FASTENERS");
             if (current().importable || current().selected || !includes(DUPLICATE)) {
               throw new Error("manual edit bypassed duplicate protection");
+            }
+
+            const sourceReview = "Conflicting appointment times (09:00 and 10:00). Correct the source docket and upload it again.";
+            reset(validRow({ source_review_warnings: [sourceReview], warnings: [sourceReview] }));
+            edit("start_time", "09:00");
+            if (current().importable || current().selected || !includes(sourceReview)) {
+              throw new Error("editing hid an unresolved source-document warning");
             }
 
             reset(validRow({
@@ -701,6 +712,16 @@ class DeliveryDocketFrontendTest(unittest.TestCase):
               product_lines: [], warnings: [], selected: true, importable: true,
               is_duplicate: false, note: "Delivery Docket: 4373",
             };
+            const conflict = "Duplicate import blocked for invoice 185504: existing order ORD-EXISTING.";
+            const duplicateCard = createDeliveryDocketReviewRow(
+              { ...row, is_duplicate: true, importable: false, selected: false, warnings: [conflict] },
+              { expandedRowIds: {} },
+              {},
+            );
+            if (!duplicateCard.querySelector("input").disabled
+                || duplicateCard.querySelector(".workspace-attache-warning-summary").textContent !== conflict) {
+              throw new Error("Delivery Docket review hid the existing order conflict");
+            }
             const state = {
               workspaceRoute: "delivery/task-pool",
               deliveryDocketImportState: { rows: [row], expandedRowIds: {}, search: "4373", filter: "ALL" },

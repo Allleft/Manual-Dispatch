@@ -1,5 +1,6 @@
 import { applyDeliveryAreaClassification } from "../../utils/delivery-area-utils.js";
 import { normalizeDeliveryOrderUrgency } from "../../utils/delivery-order-priority-utils.js";
+import { importDuplicateConflictMessage } from "../../utils/import-duplicate-utils.js";
 import {
   captureElementScroll,
   restoreElementScroll,
@@ -479,6 +480,7 @@ export function createDeliveryAttacheActions(context) {
           success:
             `Imported ${response.imported_count || 0} Delivery Orders. `
             + `${response.skipped_count || 0} rows skipped.`,
+          error: importDuplicateConflictMessage(response),
         };
         await loadDeliveryRoute(context.route);
       }

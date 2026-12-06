@@ -1,5 +1,6 @@
 import { applyDeliveryAreaClassification } from "../../utils/delivery-area-utils.js";
 import { revalidateDeliveryDocketRow } from "../../utils/delivery-docket-validation-utils.js";
+import { importDuplicateConflictMessage } from "../../utils/import-duplicate-utils.js";
 import {
   captureElementScroll,
   restoreElementScroll,
@@ -31,19 +32,19 @@ export function createDeliveryDocketActions(context) {
       renderWorkspace();
       return;
     }
-    const docxFiles = selectedFiles.filter(isDocxFile);
-    const rejectedCount = selectedFiles.length - docxFiles.length;
+    const docketFiles = selectedFiles.filter(isDeliveryDocketWordFile);
+    const rejectedCount = selectedFiles.length - docketFiles.length;
     let error = "";
-    if (selectedFiles.length && !docxFiles.length) {
+    if (selectedFiles.length && !docketFiles.length) {
       error = source === "drop"
-        ? "No DOCX files were dropped. Drop one or more Delivery Docket DOCX files."
-        : "No DOCX files were selected. Choose one or more Delivery Docket DOCX files.";
+        ? "No DOC or DOCX files were dropped. Drop one or more Word dockets."
+        : "No DOC or DOCX files were selected. Choose one or more Word dockets.";
     } else if (rejectedCount) {
-      error = `${rejectedCount} non-DOCX file${rejectedCount === 1 ? " was" : "s were"} ignored.`;
+      error = `${rejectedCount} unsupported file${rejectedCount === 1 ? " was" : "s were"} ignored. Choose DOC or DOCX files.`;
     }
     state.deliveryDocketImportState = {
       ...(state.deliveryDocketImportState || defaultDeliveryDocketImportState()),
-      files: docxFiles,
+      files: docketFiles,
       rows: [],
       step: "files",
       expandedRowIds: {},
@@ -374,6 +375,7 @@ export function createDeliveryDocketActions(context) {
           success:
             `Imported ${response.imported_count || 0} Delivery Orders. `
             + `${response.skipped_count || 0} rows skipped.`,
+          error: importDuplicateConflictMessage(response),
         };
         await loadDeliveryRoute(mutationContext.route);
       }
@@ -413,18 +415,20 @@ export function createDeliveryDocketActions(context) {
     };
   }
 
-  function isDocxFile(file) {
+  function isDeliveryDocketWordFile(file) {
     if (!file) {
       return false;
     }
     const name = String(file.name || "").toLowerCase();
     const type = String(file.type || "").toLowerCase();
-    return name.endsWith(".docx") && [
-      "",
-      "application/octet-stream",
-      "application/zip",
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    ].includes(type);
+    const generic = !type || type === "application/octet-stream";
+    if (name.endsWith(".docx")) {
+      return generic || type === "application/zip"
+        || type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    }
+    return name.endsWith(".doc") && (generic || [
+      "application/msword", "application/x-ole-storage", "application/vnd.ms-word",
+    ].includes(type));
   }
 
   function emptyProductLine() {
@@ -458,6 +462,5 @@ export function createDeliveryDocketActions(context) {
     hasDeliveryDocketDraft,
     invalidateDeliveryDocketPreview,
     defaultDeliveryDocketImportState,
-    isDocxFile,
   };
 }

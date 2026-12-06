@@ -341,14 +341,14 @@ class DeliveryApplicationService(FacadeApplicationService):
     ):
         return self._facade.delivery_event_recorder.record_delivery_run_sheets_daily_export(run_sheets, delivery_date, filename)
 
-    def create_delivery_order(self, request):
+    def create_delivery_order(self, request, *, docket_order_id=None):
         self._ensure_workspace_ready("delivery")
         requested_area = request.delivery_area
         if requested_area is not None:
             requested_area = self.delivery_order_area_resolver.validate_area(
                 requested_area
             )
-        order = self.order_service.create_order(request)
+        order = self.order_service.create_order(request, order_id=docket_order_id)
         self._record_order_event("ORDER_CREATED", order)
         if requested_area is not None:
             before = {

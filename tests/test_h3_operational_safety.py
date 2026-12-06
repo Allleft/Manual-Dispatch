@@ -43,6 +43,7 @@ class H3OperationalSafetyTest(unittest.TestCase):
                 "openpyxl==3.1.5",
                 "pypdf==6.13.2",
                 "python-docx==1.2.0",
+                "olefile==0.47",
                 "python-multipart==0.0.28",
                 "tzdata==2026.2",
             ],

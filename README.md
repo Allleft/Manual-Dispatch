@@ -87,7 +87,7 @@ These are four separate workflows, not one combined parser:
 | Workflow | Input | Purpose |
 | --- | --- | --- |
 | Import Attaché PDF | Uploaded invoice PDFs | Extract and review invoice/order data before selected import |
-| Import Delivery Docket | Uploaded DOCX dockets | Parse delivery instructions, addresses, products and loads |
+| Import Delivery Docket | Uploaded DOC or DOCX dockets | Parse delivery instructions, addresses, products and loads |
 | Import from Attaché | A single invoice number | Direct lookup through the configured read-only Bridge |
 | Import Today & Future Invoices | A date-scoped Bridge preview | Review and import eligible current/future invoices in a batch |
 
@@ -122,7 +122,7 @@ PDF, Docket or single-invoice Direct import semantics.
 
 #### Delivery Docket Import
 
-The DOCX parser uses document structure rather than a list of customer-specific
+The docket parser uses document structure rather than a list of customer-specific
 templates. It handles physical delivery/drop-off sections, ON FORWARD and final
 customer sections, inline address layouts, customer/contact extraction, and
 product/load information including pallets, bags and cartons.
@@ -131,6 +131,37 @@ Physical drop-off details are distinguished from the final customer's identity.
 Ambiguous or unsupported values are surfaced for review instead of silently
 inventing an address or quantity. Preview corrections remain subject to
 revalidation before import.
+
+Legacy Word 97–2003 `.doc` files must contain a valid OLE Word document with
+extractable main body text. Install the backend dependencies with
+`python -m pip install -r requirements.txt` on Windows. The NAS Docker image
+installs the same dependencies when rebuilt. The `olefile` dependency reads
+the OLE container in Python, so Microsoft Word, LibreOffice, and a converter
+are not required. The importer does not execute macros or open embedded
+objects. Encrypted files, image-only dockets and unsupported Word versions
+must be saved as text-bearing `.docx` before upload. The original upload
+limits remain 30 files per batch and 10 MiB per file.
+
+For split dockets, the document must identify the shared invoice, a numbered
+delivery matching the docket suffix, the delivery date, the same destination
+and the container. Preview proves the identity on the server and import uses a
+stable order ID for each verified delivery. Each order retains its invoice
+number and explicit delivery date. Renaming or reuploading the same docket
+does not create a second order. The ordinary invoice duplicate rule still
+applies when a split cannot be verified.
+
+For DOCX dockets that use tabs to align columns, the importer reads the
+physical Ship To address and the Ship Qty column. Repeated appointments must
+agree, and a blank or ambiguous shipment quantity requires a corrected docket.
+An approximate weight is compared with the calculated shipment weight when
+all shipped items have known weights.
+
+The regression using the original PACCAR files can be run by setting
+`MANUAL_DISPATCH_TEST_PACCAR_DOC_DIR` to their local folder and running
+`python -m unittest tests.test_delivery_split_word_docket`. For the original
+Nissan files, set `MANUAL_DISPATCH_TEST_NISSAN_DOC_DIR` and run
+`python -m unittest tests.test_delivery_columnar_word_docket`. The business
+documents are local fixtures and should not be added to Git.
 
 ## Architecture
 

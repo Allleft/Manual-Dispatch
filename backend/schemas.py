@@ -1160,6 +1160,8 @@ class DeliveryDocketDocxPreviewItem:
     docket_number: Optional[str] = None
     docket_reference: Optional[str] = None
     delivery_mode: Optional[str] = None
+    delivery_state: Optional[str] = None
+    split_delivery_proof: Optional[str] = None
     invoice_number: Optional[str] = None
     invoice_date: Optional[str] = None
     order_no: Optional[str] = None
@@ -1185,6 +1187,7 @@ class DeliveryDocketDocxPreviewItem:
     delivery_area: Optional[str] = None
     delivery_area_source: str = "AUTO"
     warnings: List[str] = field(default_factory=list)
+    source_review_warnings: List[str] = field(default_factory=list)
     is_duplicate: bool = False
     importable: bool = True
     selected: bool = True
@@ -1202,6 +1205,7 @@ class CommitDeliveryDocketDocxImportRow:
     docket_number: Optional[str] = None
     docket_reference: Optional[str] = None
     delivery_mode: Optional[str] = None
+    split_delivery_proof: Optional[str] = None
     selected: bool = True
     importable: bool = True
     is_duplicate: bool = False
@@ -1224,6 +1228,7 @@ class CommitDeliveryDocketDocxImportRow:
     end_time: Optional[str] = None
     note: Optional[str] = None
     product_lines: Optional[List[dict]] = None
+    source_review_warnings: List[str] = field(default_factory=list)
 
 
 class DeliveryAreaClassificationRequest(BaseModel):

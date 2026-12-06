@@ -208,10 +208,10 @@ def parse_attache_invoice_text(text, source_filename="invoice.txt", import_date=
     )
 
 
-def with_duplicate_warning(item):
+def with_duplicate_warning(item, reason="Duplicate invoice number already exists."):
     warnings = list(item.warnings)
-    if "Duplicate invoice number already exists." not in warnings:
-        warnings.append("Duplicate invoice number already exists.")
+    if reason not in warnings:
+        warnings.append(reason)
     return replace(
         item,
         warnings=warnings,

@@ -1,4 +1,5 @@
 import { applyDeliveryAreaClassification } from "../../utils/delivery-area-utils.js";
+import { importDuplicateConflictMessage } from "../../utils/import-duplicate-utils.js";
 import {
   captureElementScroll,
   restoreElementScroll,
@@ -317,9 +318,12 @@ export function createDeliveryAttacheCurrentFutureActions(context) {
         success:
           `Imported ${response.imported_count || 0} Delivery Orders. `
           + `${response.skipped_count || 0} rows skipped.`,
-        error: (response.skipped_rows || []).some((row) => row.refresh_required)
-          ? "Some invoice previews expired or could not be verified. Refresh Today & Future Invoices before importing."
-          : "",
+        error: [
+          importDuplicateConflictMessage(response),
+          (response.skipped_rows || []).some((row) => row.refresh_required)
+            ? "Some invoice previews expired or could not be verified. Refresh Today & Future Invoices before importing."
+            : "",
+        ].filter(Boolean).join(" "),
       };
       await loadDeliveryRoute(mutationContext.route);
     }, (error) => {

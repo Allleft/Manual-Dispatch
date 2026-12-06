@@ -44,6 +44,7 @@ from backend.services.manual_dispatch.attache_direct_invoice_normalizer import (
     AttacheDirectInvoicePayloadError,
     normalize_direct_attache_invoice,
 )
+from backend.services.manual_dispatch.import_duplicate_policy import find_import_duplicate_reason
 from backend.services.manual_dispatch.attache_current_future_payment_eligibility import (
     CURRENT_FUTURE_SOURCE,
     ELIGIBILITY_PROOF_TTL_SECONDS,
@@ -87,6 +88,7 @@ def create_attache_router(
 
     def _commit_attache_invoice_import(
         request,
+        repository,
         create_order,
         *,
         max_rows,
@@ -102,8 +104,6 @@ def create_attache_router(
             )
         created_orders = []
         skipped_rows = []
-        existing_invoice_numbers = _existing_invoice_numbers()
-
         for row in request.rows or []:
             row_id = row.row_id or row.invoice_number or row.source_filename or "row"
             if not row.selected:
@@ -127,16 +127,18 @@ def create_attache_router(
                         {"row_id": row_id, "reason": payment_skip_reason}
                     )
                     continue
-            if not row.importable or row.is_duplicate:
-                skipped_rows.append({"row_id": row_id, "reason": "Row is not importable."})
-                continue
-            if row.invoice_number and row.invoice_number in existing_invoice_numbers:
-                skipped_rows.append({"row_id": row_id, "reason": "Duplicate invoice number already exists."})
-                continue
-
             try:
-                created = create_order(
-                    CreateOrderRequest(
+                # Use the same write lock as Delivery Docket confirmation so
+                # a competing import cannot insert between check and creation.
+                with repository._immediate_transaction():
+                    reason = find_import_duplicate_reason(repository, row.invoice_number)
+                    if reason:
+                        skipped_rows.append({"row_id": row_id, "reason": reason, "duplicate_conflict": True})
+                        continue
+                    if not row.importable or row.is_duplicate:
+                        skipped_rows.append({"row_id": row_id, "reason": "Row is not importable."})
+                        continue
+                    created = create_order(CreateOrderRequest(
                         invoice_number=row.invoice_number,
                         invoice_date=row.invoice_date,
                         order_no=row.order_no,
@@ -156,11 +158,8 @@ def create_attache_router(
                         end_time=row.end_time,
                         note=row.note,
                         product_lines=row.product_lines,
-                    )
-                )
+                    ))
                 created_orders.append(to_dict(created))
-                if created.invoice_number:
-                    existing_invoice_numbers.add(created.invoice_number)
             except WorkspaceMigrationRequiredError:
                 raise
             except ValueError as error:
@@ -176,26 +175,16 @@ def create_attache_router(
             record_batch(request.rows or [], result)
         return result
 
-    def _existing_invoice_numbers():
-        service = get_service()
-        return {
-            order.invoice_number
-            for order in service.repository.list_orders()
-            if order.invoice_number
-        }
-
-    def _prepare_attache_preview_item(item, existing_invoice_numbers):
-        if (
-            item.invoice_number
-            and item.invoice_number in existing_invoice_numbers
-        ):
-            item = with_duplicate_warning(item)
+    def _prepare_attache_preview_item(item, repository):
+        reason = find_import_duplicate_reason(repository, item.invoice_number)
+        if reason:
+            item = with_duplicate_warning(item, reason)
         return apply_delivery_area_preview(item)
 
     def _prepare_current_future_preview_item(
         parsed,
         payload,
-        existing_invoice_numbers,
+        repository,
         *,
         from_date,
         issued_at,
@@ -220,7 +209,7 @@ def create_attache_router(
         item.eligibility_proof = create_eligibility_proof(
             item, from_date=from_date, secret=proof_secret,
         )
-        item = _prepare_attache_preview_item(item, existing_invoice_numbers)
+        item = _prepare_attache_preview_item(item, repository)
         if item.is_duplicate:
             return item
         warning = _current_future_payment_warning(
@@ -273,7 +262,7 @@ def create_attache_router(
             )
 
         rows = []
-        existing_invoice_numbers = _existing_invoice_numbers()
+        repository = get_service().repository
         import_date = current_melbourne_business_date()
 
         for uploaded_file in files:
@@ -304,7 +293,7 @@ def create_attache_router(
                 rows.append(
                     _prepare_attache_preview_item(
                         parsed,
-                        existing_invoice_numbers,
+                        repository,
                     )
                 )
             except ValueError as error:
@@ -348,7 +337,7 @@ def create_attache_router(
             )
             row = _prepare_attache_preview_item(
                 parsed,
-                _existing_invoice_numbers(),
+                get_service().repository,
             )
         except (
             AttacheBridgeMalformedResponseError,
@@ -415,7 +404,7 @@ def create_attache_router(
             )
             issued_at = int(time.time())
             proof_secret = operator_cookie_secret()
-            existing_invoice_numbers = _existing_invoice_numbers()
+            repository = get_service().repository
             rows = []
             for payload in payloads:
                 invoice_number = normalize_attache_invoice_number(
@@ -430,7 +419,7 @@ def create_attache_router(
                     _prepare_current_future_preview_item(
                         parsed,
                         payload,
-                        existing_invoice_numbers,
+                        repository,
                         from_date=from_date,
                         issued_at=issued_at,
                         proof_secret=proof_secret,
@@ -518,6 +507,7 @@ def create_attache_router(
                 http_request,
                 lambda: _commit_attache_invoice_import(
                     request,
+                    service.repository,
                     service.create_delivery_order,
                     max_rows=MAX_ATTACHE_IMPORT_ROWS,
                     limit_label="Attaché PDF import",
@@ -542,6 +532,7 @@ def create_attache_router(
                 http_request,
                 lambda: _commit_attache_invoice_import(
                     request,
+                    service.repository,
                     service.create_delivery_order,
                     max_rows=MAX_CURRENT_FUTURE_INVOICES,
                     limit_label="Attaché current/future invoice import",
@@ -572,6 +563,7 @@ def create_attache_router(
             http_request,
             lambda: _commit_attache_invoice_import(
                 request,
+                service.repository,
                 service.create_order,
                 max_rows=MAX_ATTACHE_IMPORT_ROWS,
                 limit_label="Attaché PDF import",
