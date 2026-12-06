@@ -33,10 +33,12 @@ these are not simply summaries of when a record was created.
 - Export individual or daily/multi-driver run sheets to Excel.
 - View delivery-date-scoped Trip Summaries.
 
-On Delivery board load, eligible ACTIVE, unassigned orders dated today or earlier
-roll forward to the next weekday after the Melbourne business date. Reserved
-orders are excluded. This is request-driven, not a midnight background scheduler;
-the weekday calculation does not include a public-holiday calendar.
+Orders dated on the current Melbourne business date retain their delivery date.
+On Delivery board load, only eligible ACTIVE orders dated before that business
+date roll forward to the next weekday after it. Assigned orders and orders
+reserved by generated or saved, open Delivery Run Sheets are excluded. Rollover
+runs in response to requests. The weekday calculation does not account for public
+holidays.
 
 #### Run-sheet lifecycle and closeout
 
