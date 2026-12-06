@@ -45,7 +45,7 @@ PALLET_BREAKDOWN_PATTERN = re.compile(
 )
 STREET_PATTERN = re.compile(
     r"\b(?:ROAD|RD|STREET|ST|COURT|CT|AVENUE|AVE|DRIVE|DR|DV|HIGHWAY|HWY|"
-    r"LANE|LN|BOULEVARD|BLVD|CRESCENT|CRES|PLACE|PL|WAY)\b",
+    r"LANE|LN|BOULEVARD|BLVD|CRESCENT|CRES|PLACE|PL|WAY|PARADE|PDE)\b",
     re.IGNORECASE,
 )
 SUBURB_POSTCODE_PATTERN = re.compile(
@@ -76,6 +76,12 @@ PROFILE_INSTRUCTION_PATTERN = re.compile(
 )
 INLINE_ANNOTATION_PATTERN = re.compile(r"\*{2,}(.*?)(?:\*{2,}|$)")
 PARENTHESIZED_ENTRY_PATTERN = re.compile(r"\(((?:ENTRY|ENTER)\b[^()]*)\)", re.IGNORECASE)
+PARENTHESIZED_PALLET_HEIGHT_PATTERN = re.compile(
+    r"\(\s*MAX(?:IMUM)?\s+PALLET\s+HEIGHT\s*:?\s*"
+    r"(?P<height>\d+(?:\.\d+)?\s*M(?:ET(?:RE|ER)S?)?)\s*\)\s*$",
+    re.IGNORECASE,
+)
+LOCALITY_QUALIFIER_PATTERN = re.compile(r"^([^()]+?)\s*\([^()]+\)$")
 BOOKING_REFERENCE_PATTERN = re.compile(r"\bBOOKING\s*#\s*(\S+)", re.IGNORECASE)
 DELIVER_BLOCK_HEADER_PATTERN = re.compile(
     r"^(?:DELIVER(?:Y)?|DROP\s+OFF)\s+TO\s*:?\s*(?:C/(?:O|-))?$",
@@ -244,6 +250,9 @@ def parse_delivery_docket_text(
         delivery_window=delivery_window,
     )
     warnings = list(product_warnings)
+    for label, profile in (("Deliver To", deliver_profile), ("On Forward", on_forward_profile)):
+        if locality := profile.get("locality_to_review"):
+            warnings.append(f"{label} locality needs review: {locality}")
     if not products:
         warnings.append("No product lines were found; review the docket before import.")
     item = DeliveryDocketDocxPreviewItem(
@@ -879,6 +888,7 @@ def _profile_from_block(block):
     entry = None
     contact = None
     address_index = None
+    locality_to_review = None
 
     for index, raw_line in enumerate(block):
         line, inline_phone = _profile_line(raw_line)
@@ -932,6 +942,9 @@ def _profile_from_block(block):
             if locality:
                 suburb, postcode = locality, local_postcode or postcode
                 break
+            qualifier = LOCALITY_QUALIFIER_PATTERN.fullmatch(line)
+            if qualifier and _parse_locality(qualifier[1])[0]:
+                locality_to_review = locality_to_review or line
 
     if address and suburb is None:
         address, suburb, inline_postcode = _split_inline_address(address)
@@ -947,6 +960,7 @@ def _profile_from_block(block):
         "store": store,
         "entry": entry,
         "contact": contact.upper() if contact else None,
+        "locality_to_review": locality_to_review,
         "raw": block,
     }
 
@@ -954,6 +968,7 @@ def _profile_from_block(block):
 def _profile_line(value):
     line = INLINE_ANNOTATION_PATTERN.sub(" ", str(value or ""))
     line = PARENTHESIZED_ENTRY_PATTERN.sub(" ", line)
+    line = PARENTHESIZED_PALLET_HEIGHT_PATTERN.sub(" ", line)
     line = BOOKING_REFERENCE_PATTERN.sub(" ", line)
     line = re.sub(r"\s+", " ", line).strip()
     if line.upper() in {"C/O", "C/-"}:
@@ -1242,6 +1257,8 @@ def _build_note(
             if deliver_profile.get(key)
         ]
         note_lines.append(f"Deliver To Address: {' / '.join(address_parts)}")
+    if locality := deliver_profile.get("locality_to_review"):
+        note_lines.append(f"Deliver To Locality for Review: {locality}")
     for raw in deliver_profile.get("raw", []):
         upper = raw.upper()
         if upper.startswith(("C/O ", "C/-")) and upper != deliver_profile.get("company_name"):
@@ -1267,6 +1284,9 @@ def _build_note(
     for line in operational_lines:
         for entry_instruction in PARENTHESIZED_ENTRY_PATTERN.findall(line):
             note_lines.append(entry_instruction.upper())
+        locality_line = PARENTHESIZED_ENTRY_PATTERN.sub(" ", line)
+        if height := PARENTHESIZED_PALLET_HEIGHT_PATTERN.search(locality_line):
+            note_lines.append(f"Max Pallet Height: {height['height'].lower()}")
         if _block_heading_kind(line) == "ON_FORWARD" and ":" in line:
             annotation = clean_optional_text(line.split(":", 1)[1])
             if annotation:
