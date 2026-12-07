@@ -2,6 +2,7 @@ import os
 import re
 import unittest
 from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlsplit
 
 from openpyxl import load_workbook
 from playwright.sync_api import expect
@@ -11,6 +12,18 @@ from tests.manual_dispatch_api_test_helpers import TEST_PASSWORD
 from tests.test_delivery_same_day_browser import SameDayBrowserFixture
 from tests.test_opshop_advance_assignment_scope import ASSIGNMENTS, FRIDAY, TUESDAY, pickup_state
 from tests.test_opshop_advance_planning import MONDAY, TODAY, add_schedule
+
+
+HISTORY_INITIAL_DATE = "2026-11-11"
+
+
+def matches_saved_history_response(response, pickup_date):
+    url = urlsplit(response.url)
+    return (
+        response.request.method == "GET"
+        and url.path.endswith("/opshop/pickup-collections")
+        and parse_qs(url.query) == {"pickup_date": [pickup_date], "status": ["SAVED"]}
+    )
 
 
 class OpShopAdvancePlanningBrowserTest(SameDayBrowserFixture, unittest.TestCase):
@@ -30,7 +43,9 @@ class OpShopAdvancePlanningBrowserTest(SameDayBrowserFixture, unittest.TestCase)
         return self.page.get_by_role("button", name=name, exact=True)
 
     def tab(self, name):
-        self.page.get_by_role("link", name=name, exact=True).click()
+        tab = self.page.get_by_role("link", name=name, exact=True)
+        tab.click()
+        expect(tab).to_have_attribute("aria-current", "page")
 
     def select_date(self, label, value):
         field = self.page.get_by_label(label, exact=True)
@@ -151,10 +166,26 @@ class OpShopAdvancePlanningBrowserTest(SameDayBrowserFixture, unittest.TestCase)
         self.button("Save Collection").click()
         collection_meta = self.page.locator(".workspace-collection-card-meta")
         expect(collection_meta).to_contain_text("Status: SAVED")
-        self.tab("Saved History")
-        self.select_date("Pickup date", MONDAY)
-        expect(collection_meta).to_contain_text(f"Pickup date: {MONDAY}")
-        expect(self.button("Export Excel")).to_be_visible()
+        saved, = self.repository.list_opshop_pickup_collections(pickup_date=MONDAY)
+        self.assertEqual((collection.collection_id, "SAVED"), (saved.collection_id, saved.status))
+
+        # History opens on the fixture's browser-local date, independent of Melbourne's business date.
+        with self.page.expect_response(lambda response: matches_saved_history_response(response, HISTORY_INITIAL_DATE)) as initial:
+            self.tab("Saved History")
+        self.assertTrue(initial.value.ok)
+        history = self.page.locator(".workspace-saved-history")
+        expect(history.get_by_role("heading", name="Saved Pickup Collection History")).to_be_visible()
+        field = history.get_by_label("Pickup date", exact=True)
+        expect(field).to_be_enabled()
+        expect(field).to_have_value(HISTORY_INITIAL_DATE)
+        with self.page.expect_response(lambda response: matches_saved_history_response(response, MONDAY)) as selected:
+            field.fill(MONDAY)
+        self.assertTrue(selected.value.ok)
+        self.assertEqual([saved.collection_id], [item["collection_id"] for item in selected.value.json()])
+        expect(field).to_have_value(MONDAY)
+        expect(history.locator(".workspace-collection-card-meta")).to_contain_text(f"Pickup date: {MONDAY}")
+        expect(history.get_by_role("button", name="Export Excel", exact=True)).to_be_visible()
+        self.assertEqual([saved], self.repository.list_opshop_pickup_collections(pickup_date=MONDAY))
 
         self.tab("Task Pool")
         expect(self.page.get_by_role("heading", name=re.compile("Advance Planning View"))).to_be_visible()
