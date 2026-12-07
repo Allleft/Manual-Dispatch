@@ -57,7 +57,12 @@ class RefactorContractBaselineTest(unittest.TestCase):
             if getattr(route, "path", None)
         )
 
-        self.assertEqual(105, len(routes))
+        self.assertEqual(107, len(routes))
+        planning_routes = {
+            ("/api/manual-dispatch/opshop/advance-planning", ("GET",)),
+            ("/api/manual-dispatch/opshop/advance-planning", ("POST",)),
+        }
+        self.assertTrue(planning_routes.issubset(routes))
         day_routes = {
             ("/api/manual-dispatch/delivery/day-vehicle-assignments", ("POST",)),
             ("/api/manual-dispatch/delivery/day-vehicle-assignments/clear", ("POST",)),
@@ -123,9 +128,10 @@ class RefactorContractBaselineTest(unittest.TestCase):
             ),
             routes,
         )
+        route_extensions = {lookup_route, cancellation_route} | day_routes | planning_routes
         self.assertEqual(
             "159e9852377a51178aedfe583951f866ee9154d4f0cc6a86c0cdb96ee00fe903",
-            self._contract_digest([route for route in routes if route not in {lookup_route, cancellation_route} and route not in day_routes]),
+            self._contract_digest([route for route in routes if route not in route_extensions]),
         )
 
     def test_manual_dispatch_service_facade_contract(self):
@@ -336,7 +342,9 @@ class RefactorContractBaselineTest(unittest.TestCase):
         contract = json.loads(completed.stdout)
 
         self.assertEqual(["function", "function"], contract["rendererTypes"])
-        self.assertEqual(110, len(contract["apiExportNames"]))
+        self.assertEqual(112, len(contract["apiExportNames"]))
+        planning_exports = {"apiGetOpShopAdvancePlanning", "apiGenerateOpShopAdvancePickups"}
+        self.assertTrue(planning_exports.issubset(contract["apiExportNames"]))
         self.assertIn("apiGetDeliveryOrderCancellationEligibility", contract["apiExportNames"])
         day_api_names = {"apiAssignDeliveryDayVehicle", "apiClearDeliveryDayVehicle"}
         self.assertFalse(day_api_names & set(contract["apiExportNames"]))
@@ -361,9 +369,15 @@ class RefactorContractBaselineTest(unittest.TestCase):
         self.assertEqual(
             "a04f41e7d5467dff4982de13bbc8495755452e3c63367110c1d8bb0b5b16e269",
             self._contract_digest([name for name in contract["apiExportNames"]
-                                   if name not in {"apiLookupDeliveryOrdersByInvoice", "apiGetDeliveryOrderCancellationEligibility"} and name not in day_api_names]),
+                                   if name not in {"apiLookupDeliveryOrdersByInvoice", "apiGetDeliveryOrderCancellationEligibility"}
+                                   and name not in day_api_names | planning_exports]),
         )
-        self.assertEqual(134, len(contract["actionNames"]))
+        self.assertEqual(140, len(contract["actionNames"]))
+        planning_actions = {
+            "openOpShopAdvancePlanning", "closeOpShopAdvancePlanning", "updateOpShopAdvanceDate",
+            "submitOpShopAdvancePlanning", "reopenOpShopAdvanceRange", "showStandardOpShopView",
+        }
+        self.assertTrue(planning_actions.issubset(contract["actionNames"]))
         self.assertNotIn("updateDeliveryDayVehicleSelection", contract["actionNames"])
         self.assertIn("ensureDeliveryVehicleSelectionSettled", contract["actionNames"])
         lookup_actions = {
@@ -405,9 +419,12 @@ class RefactorContractBaselineTest(unittest.TestCase):
         )
         self.assertEqual(
             "4c884899f951370a5d4a8e7defa1e9459b05dd19db70f41b3a70aafcd0a4e55b",
-            self._contract_digest([name for name in contract["actionNames"] if name not in lookup_actions and name != "ensureDeliveryVehicleSelectionSettled"]),
+            self._contract_digest([name for name in contract["actionNames"] if name not in lookup_actions | planning_actions
+                                   and name != "ensureDeliveryVehicleSelectionSettled"]),
         )
-        self.assertEqual(194, len(contract["stateFields"]))
+        self.assertEqual(197, len(contract["stateFields"]))
+        planning_fields = {"opshopAdvancePlanning", "opshopAdvanceRange", "opshopAdvanceResult"}
+        self.assertTrue(planning_fields.issubset(contract["stateFields"]))
         self.assertIn("deliveryOrderLookup", contract["stateFields"])
         self.assertIn("deliveryDocumentImportState", contract["stateFields"])
         self.assertIn("deliveryDocketImportState", contract["stateFields"])
@@ -417,7 +434,7 @@ class RefactorContractBaselineTest(unittest.TestCase):
         )
         self.assertEqual(
             "c3002ec241ae23604bab3bbe3aedc39c867cff8a262527fd825221d2307eb97c",
-            self._contract_digest([name for name in contract["stateFields"] if name != "deliveryOrderLookup"]),
+            self._contract_digest([name for name in contract["stateFields"] if name not in planning_fields | {"deliveryOrderLookup"}]),
         )
 
 

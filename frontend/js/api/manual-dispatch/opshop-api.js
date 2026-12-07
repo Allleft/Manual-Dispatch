@@ -12,6 +12,18 @@ export async function apiGetOpShopWorkspaceBoard(dispatchDate) {
   });
 }
 
+export function apiGetOpShopAdvancePlanning(dispatchDate, range = {}) {
+  return requestJson("/api/manual-dispatch/opshop/advance-planning", {
+    query: { dispatch_date: dispatchDate, ...range },
+  });
+}
+
+export function apiGenerateOpShopAdvancePickups(range) {
+  return requestJson("/api/manual-dispatch/opshop/advance-planning", {
+    method: "POST", body: range,
+  });
+}
+
 export async function apiGetOpShopTripSummary({ pickupDate }) {
   return requestJson("/api/manual-dispatch/opshop/trip-summary", {
     query: { pickup_date: pickupDate },

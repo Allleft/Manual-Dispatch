@@ -71,6 +71,14 @@ rules use the available source schedule rows; monthly rules with a supported
 ordinal weekday generate on that occurrence. Missing or unknown frequency rules
 are skipped with warnings rather than guessed.
 
+Use **Task Pool → Regular → Advance Planning** to prepare scheduled pickups
+through 30 calendar days ahead of the Melbourne business date. Select an
+inclusive range, then choose **Generate Pickups** or **View Pickups** to open the
+range without generating. Use **Reopen last range** after reloading the tab, or
+**Standard View** to return to the usual weekday window. Assign drivers and use
+the actual future **Pickup date** in Trip Summary, Pickup Collections and
+Saved History. The workspace date stays where the dispatcher set it.
+
 **Fortnight limitation:** current REGULAR schedules marked Fortnight remain
 visible every week, preserving their original frequency label. They are not
 automatically hidden on alternate weeks. Legacy STANDARD schedules have separate

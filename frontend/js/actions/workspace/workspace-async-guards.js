@@ -25,6 +25,7 @@ export function createWorkspaceAsyncGuards(context) {
       dispatchDate: state.dispatchDate,
       deliveryDate: state.deliveryTripSummaryDate,
       pickupDate: state.opshopTripSummaryDate,
+      opshopAdvanceRange: state.opshopAdvanceRange,
       deliveryHistoryDate: state.deliverySavedHistoryDate,
       opshopHistoryDate: state.opshopSavedHistoryDate,
       activeWorkspace: state.activeWorkspace,
@@ -33,6 +34,9 @@ export function createWorkspaceAsyncGuards(context) {
   }
 
   function dispatchMetadataForContext(context) {
+    if (context.route === "opshop/task-pool/regular" && context.opshopAdvanceRange) {
+      return { dispatch_date: context.dispatchDate, planning_range: context.opshopAdvanceRange };
+    }
     if (
       context.route === "delivery/task-pool"
       || context.route.startsWith("opshop/task-pool/")
@@ -73,6 +77,7 @@ export function createWorkspaceAsyncGuards(context) {
       state.workspaceRoute === context.route &&
       state.activeWorkspace === context.activeWorkspace &&
       OPSHOP_ROUTES.has(context.route) &&
+      (context.route !== "opshop/task-pool/regular" || state.opshopAdvanceRange === context.opshopAdvanceRange) &&
       (
         context.route.startsWith("opshop/task-pool/")
           ? state.dispatchDate === context.dispatchDate

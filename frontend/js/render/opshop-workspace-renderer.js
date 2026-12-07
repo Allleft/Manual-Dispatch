@@ -3,11 +3,13 @@ import { createCollectionList } from "./opshop/opshop-collection-renderer.js";
 import { createSavedPickupCollectionHistory } from "./opshop/opshop-history-renderer.js";
 
 import {
+  createActionButton,
   createStatus,
   isBusy,
 } from "./opshop/opshop-renderer-utils.js";
 
 import { createOpShopTaskPool } from "./opshop/opshop-task-pool-renderer.js";
+import { createAdvancePlanningModal } from "./opshop/opshop-advance-planning-renderer.js";
 
 import { createTemplateManagementPage } from "./opshop/opshop-template-page-renderer.js";
 
@@ -39,6 +41,9 @@ export function renderOpShopWorkspace(
     ));
   } else if (state.opshopWorkspaceError) {
     content.append(createStatus(state.opshopWorkspaceError, "error"));
+    if (state.workspaceRoute === "opshop/task-pool/regular" && state.opshopAdvanceRange) {
+      content.append(createActionButton("Standard View", actions.showStandardOpShopView));
+    }
   } else {
     if (state.opshopActionError) {
       content.append(createStatus(state.opshopActionError, "error"));
@@ -75,6 +80,11 @@ export function renderOpShopWorkspace(
 
   page.append(content);
   root.append(page);
+  if (state.workspaceRoute === "opshop/task-pool/regular" && state.opshopAdvancePlanning) {
+    root.append(createAdvancePlanningModal(
+      state.opshopAdvancePlanning, isBusy(state, "opshop-advance-generate"), actions,
+    ));
+  }
   if (
     state.workspaceRoute === "opshop/trip-summary"
     && state.opshopGenerationConfirmation

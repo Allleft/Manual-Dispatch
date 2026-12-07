@@ -39,6 +39,34 @@ class OpShopApplicationService(FacadeApplicationService):
         self._ensure_workspace_ready("opshop")
         return self.opshop_workspace_board_service.get_board(dispatch_date)
 
+    def get_opshop_advance_planning(self, dispatch_date, start_date=None, end_date=None):
+        self._ensure_workspace_ready("opshop")
+        return self.opshop_workspace_board_service.get_advance_planning(dispatch_date, start_date, end_date)
+
+    def generate_opshop_advance_pickups(self, request):
+        self._ensure_workspace_ready("opshop")
+        audit = {
+            "workspace": "OPSHOP", "action": "OPSHOP_ADVANCE_PICKUPS_GENERATED",
+            "entity_type": "OPSHOP_PICKUP_PLANNING",
+        }
+        bounds = {"start_date": request.start_date, "end_date": request.end_date}
+        try:
+            result = self.opshop_pickup_service.generate_advance_regular_pickups(request)
+        except Exception as error:
+            self._record_failed_logbook(**audit, summary="OP SHOP advance pickup generation failed.",
+                                        metadata={**bounds, "failure_reason": str(error)})
+            raise
+        counts = {
+            **bounds, "schedules_checked": result.schedules_checked,
+            "occurrences_due": result.tasks_created + result.tasks_existing,
+            "tasks_created": result.tasks_created, "tasks_existing": result.tasks_existing,
+            "tasks_assigned": sum(task.status == "ASSIGNED" for task in result.created_tasks),
+            "skip_reasons": result.skip_reasons, "warnings": result.warnings,
+        }
+        self._record_logbook(**audit, result="SUCCESS", summary="OP SHOP advance pickup planning completed.",
+                             metadata=counts)
+        return counts
+
     def get_opshop_trip_summary_board(self, pickup_date):
         self._ensure_workspace_ready("opshop")
         return self.opshop_workspace_board_service.get_trip_summary_board(

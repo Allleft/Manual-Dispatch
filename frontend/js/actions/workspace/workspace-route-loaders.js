@@ -214,6 +214,7 @@ export function createWorkspaceRouteLoaders(context) {
       return;
     }
     const dispatchDate = state.dispatchDate;
+    const planningRange = route === "opshop/task-pool/regular" ? state.opshopAdvanceRange : null;
     const authSessionVersion = state.authSessionVersion;
     const requestVersion = ++context.opshopWorkspaceRequestVersion;
     const isCurrent = () =>
@@ -221,6 +222,7 @@ export function createWorkspaceRouteLoaders(context) {
       state.authSessionVersion === authSessionVersion &&
       state.workspaceRoute === route &&
       state.dispatchDate === dispatchDate &&
+      (route !== "opshop/task-pool/regular" || state.opshopAdvanceRange === planningRange) &&
       requestVersion === context.opshopWorkspaceRequestVersion;
 
     state.isOpShopWorkspaceLoading = true;
@@ -254,7 +256,9 @@ export function createWorkspaceRouteLoaders(context) {
         }
       } else if (route.startsWith("opshop/task-pool/")) {
         const [board, collections] = await Promise.all([
-          api.getOpShopWorkspaceBoard(dispatchDate),
+          planningRange
+            ? api.getOpShopAdvancePlanning(dispatchDate, planningRange).then((result) => result.board)
+            : api.getOpShopWorkspaceBoard(dispatchDate),
           api.listOpShopPickupCollections(dispatchDate, ""),
         ]);
         if (isCurrent()) {
@@ -270,7 +274,7 @@ export function createWorkspaceRouteLoaders(context) {
         }
       }
     } catch (error) {
-      if (await handleWorkspaceMigrationGuard(error)) {
+      if (!isCurrent() || await handleWorkspaceMigrationGuard(error)) {
         return;
       }
       if (isCurrent()) {

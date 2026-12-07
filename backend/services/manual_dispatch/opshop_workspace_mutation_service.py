@@ -29,6 +29,7 @@ class OpShopWorkspaceMutationService:
             "dispatch_date",
         )
         dispatch_date = request_dispatch_date
+        window, eligible_task_ids = self._assignment_scope(dispatch_date, request.planning_range)
         changes = []
         seen_task_ids = set()
         for item in request.assignments or []:
@@ -43,7 +44,7 @@ class OpShopWorkspaceMutationService:
                 raise ValueError(f"Duplicate pickup_task_id: {pickup_task_id}")
             seen_task_ids.add(pickup_task_id)
             driver_id = clean_optional_text(item.get("driver_id"))
-            task = self._mutable_pickup(dispatch_date, pickup_task_id)
+            task = self._mutable_pickup(dispatch_date, pickup_task_id, eligible_task_ids)
             dispatch_date = dispatch_date or task.dispatch_date or task.pickup_date
             self._ensure_current_assignment_mutable(dispatch_date, task)
             if not driver_id:
@@ -66,6 +67,7 @@ class OpShopWorkspaceMutationService:
             request_dispatch_date,
             dispatch_date,
             changes,
+            window,
         )
 
     @immediate_transactional
@@ -74,11 +76,12 @@ class OpShopWorkspaceMutationService:
             request.dispatch_date,
             "dispatch_date",
         )
+        window, eligible_task_ids = self._assignment_scope(request_dispatch_date, request.planning_range)
         pickup_task_id = clean_required_text(
             request.pickup_task_id,
             "pickup_task_id",
         )
-        task = self._mutable_pickup(request_dispatch_date, pickup_task_id)
+        task = self._mutable_pickup(request_dispatch_date, pickup_task_id, eligible_task_ids)
         dispatch_date = (
             request_dispatch_date or task.dispatch_date or task.pickup_date
         )
@@ -92,6 +95,7 @@ class OpShopWorkspaceMutationService:
             request_dispatch_date,
             dispatch_date,
             [task],
+            window,
         )
 
     @immediate_transactional
@@ -172,7 +176,7 @@ class OpShopWorkspaceMutationService:
             changes,
             remove_all_existing=True,
         )
-        return self.board_service.get_board(dispatch_date)
+        return self.board_service.get_read_only_board(dispatch_date)
 
     @immediate_transactional
     def reorder_countryside_pickup_order(self, request):
@@ -268,10 +272,25 @@ class OpShopWorkspaceMutationService:
         )
         return self.board_service.get_trip_summary_board(pickup_date), True
 
-    def _mutable_pickup(self, dispatch_date, pickup_task_id):
+    def _assignment_scope(self, dispatch_date, planning_range):
+        if planning_range is None:
+            return None, None
+        if dispatch_date is None:
+            raise ValueError("dispatch_date is required for Advance Planning assignments")
+        window = self.board_service.validate_advance_planning_window(planning_range.start_date, planning_range.end_date)
+        eligible_task_ids = {
+            pickup.pickup_task_id
+            for pickup in self.repository.list_scheduled_opshop_pickup_board_items_for_window(*window)
+            if pickup.pickup_date >= dispatch_date
+        }
+        return window, eligible_task_ids
+
+    def _mutable_pickup(self, dispatch_date, pickup_task_id, eligible_task_ids):
         task = self.repository.get_opshop_pickup_task(pickup_task_id)
         if not task or task.status not in {"ACTIVE", "ASSIGNED"}:
             raise ValueError(f"Active OP SHOP pickup does not exist: {pickup_task_id}")
+        if eligible_task_ids is not None and pickup_task_id not in eligible_task_ids:
+            raise ValueError(f"OP SHOP pickup is outside the editable Advance Planning scope: {pickup_task_id}")
         ensure_opshop_pickup_not_reserved(
             self.repository,
             dispatch_date,
@@ -300,11 +319,11 @@ class OpShopWorkspaceMutationService:
         if not assignment:
             raise ValueError("OP SHOP pickup is not assigned.")
 
-    def _response_board(self, request_dispatch_date, dispatch_date, tasks):
+    def _response_board(self, request_dispatch_date, dispatch_date, tasks, planning_window):
         pickup_dates = {task.pickup_date for task in tasks}
         if not request_dispatch_date and len(pickup_dates) == 1:
             return self.board_service.get_trip_summary_board(pickup_dates.pop())
-        return self.board_service.get_board(dispatch_date)
+        return self.board_service.get_read_only_board(dispatch_date, planning_window=planning_window)
 
     @staticmethod
     def _assignment_task(task, driver_id):

@@ -51,6 +51,7 @@ export function createWorkspaceStateReset(context) {
     state.deliverySpecificationError = "";
     state.deliverySpecificationBusyKey = "";
     state.opshopAssignmentDrafts = {};
+    state.opshopAdvancePlanning = null;
     state.opshopCollectionEntryDrafts = {};
     state.opshopCollectionEntryDraftVersions = {};
     state.countrysideRouteGroupDrafts = {};
@@ -73,6 +74,9 @@ export function createWorkspaceStateReset(context) {
     }
     if (route !== "opshop/trip-summary") {
       state.opshopGenerationConfirmation = null;
+    }
+    if (route !== "opshop/task-pool/regular") {
+      state.opshopAdvancePlanning = null;
     }
   }
 

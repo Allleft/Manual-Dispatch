@@ -12,7 +12,7 @@ from tests.test_delivery_same_day_dates import SameDayDateFixture, TODAY, TOMORR
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class DeliverySameDayBrowserTest(SameDayDateFixture, unittest.TestCase):
+class SameDayBrowserFixture(SameDayDateFixture):
     @classmethod
     def setUpClass(cls):
         cls.playwright = sync_playwright().start()
@@ -74,6 +74,8 @@ class DeliverySameDayBrowserTest(SameDayDateFixture, unittest.TestCase):
             self.errors.append("Unexpected browser asset")
             route.abort()
 
+
+class DeliverySameDayBrowserTest(SameDayBrowserFixture, unittest.TestCase):
     def open_task_pool(self):
         self.page.goto("http://same-day-delivery.test/", wait_until="networkidle")
         if self.page.locator("a.workspace-home-card-delivery").is_visible():

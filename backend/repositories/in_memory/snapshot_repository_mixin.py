@@ -4,6 +4,7 @@ from datetime import date
 
 from backend.errors import StateChangedConflictError
 from backend.repositories.delivery_scope import validate_delivery_trip, validate_run_sheet_snapshot
+from backend.repositories.opshop_history import saved_pickup_counts_as_history
 from backend.schemas import (
     DeliveryOrderLookupHistory,
     DeliveryRunSheetCloseoutSummary,
@@ -483,6 +484,8 @@ class InMemorySnapshotRepositoryMixin:
                     continue
                 parsed_pickup_date = _parse_iso_date(row.pickup_date_snapshot)
                 if parsed_pickup_date is None or parsed_pickup_date >= parsed_before_date:
+                    continue
+                if not saved_pickup_counts_as_history(parsed_pickup_date, collection.saved_at, task.status):
                     continue
                 dates_by_opshop_id.setdefault(task.opshop_id, set()).add(
                     parsed_pickup_date.isoformat()

@@ -88,6 +88,9 @@ export function createAuthActions({
     state.deliveryTripSummaryBoard = null;
     state.deliveryTripSummaryRunSheets = [];
     state.opshopBoard = null;
+    state.opshopAdvancePlanning = null;
+    state.opshopAdvanceRange = null;
+    state.opshopAdvanceResult = null;
     state.opshopPickupCollections = [];
     state.opshopSavedHistoryCollections = [];
     state.opshopTripSummaryBoard = null;

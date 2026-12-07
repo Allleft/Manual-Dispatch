@@ -5,6 +5,7 @@ from backend.errors import StateChangedConflictError
 from backend.schemas import DeliveryOrderLookupHistory
 from backend.db.invariants import table_columns
 from backend.repositories.delivery_scope import validate_delivery_trip, validate_run_sheet_snapshot
+from backend.repositories.opshop_history import saved_pickup_counts_as_history
 
 
 DELIVERY_ORDER_HISTORY_SQL = """
@@ -678,7 +679,8 @@ class SQLiteSnapshotRepositoryMixin:
                 f"""
                 SELECT DISTINCT
                     task.opshop_id AS opshop_id,
-                    collection_row.pickup_date_snapshot AS pickup_date
+                    collection_row.pickup_date_snapshot AS pickup_date,
+                    collection.saved_at, task.status AS task_status
                 FROM opshop_pickup_collections AS collection
                 JOIN opshop_pickup_collection_rows AS collection_row
                     ON collection_row.collection_id = collection.collection_id
@@ -698,10 +700,12 @@ class SQLiteSnapshotRepositoryMixin:
             parsed_pickup_date = _parse_iso_date(row["pickup_date"])
             if parsed_pickup_date is None or parsed_pickup_date >= parsed_before_date:
                 continue
-            dates_by_opshop_id.setdefault(row["opshop_id"], []).append(
+            if not saved_pickup_counts_as_history(parsed_pickup_date, row["saved_at"], row["task_status"]):
+                continue
+            dates_by_opshop_id.setdefault(row["opshop_id"], set()).add(
                 parsed_pickup_date.isoformat()
             )
-        return dates_by_opshop_id
+        return {opshop_id: sorted(dates) for opshop_id, dates in dates_by_opshop_id.items()}
 
     def get_opshop_pickup_collection(self, collection_id):
         with connect(self.db_path) as connection:

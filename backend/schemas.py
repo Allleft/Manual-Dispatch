@@ -229,6 +229,11 @@ class EnsureOpShopPickupTasksRequest:
     days: int = 14
 
 
+class OpShopAdvancePlanningRequest(BaseModel):
+    start_date: str
+    end_date: str
+
+
 @dataclass
 class EnsureOpShopPickupTasksResult:
     window_start: str
@@ -626,12 +631,14 @@ class DeliveryWorkspaceVehicleClearRequest:
 class OpShopWorkspaceAssignmentBatchRequest:
     dispatch_date: Optional[str] = None
     assignments: List[dict] = field(default_factory=list)
+    planning_range: Optional[OpShopAdvancePlanningRequest] = None
 
 
 @dataclass
 class OpShopWorkspaceUnassignPickupRequest:
     dispatch_date: Optional[str] = None
     pickup_task_id: Optional[str] = None
+    planning_range: Optional[OpShopAdvancePlanningRequest] = None
 
 
 @dataclass

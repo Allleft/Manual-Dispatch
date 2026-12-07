@@ -8,7 +8,9 @@ from backend.schemas import (
 )
 from backend.services.manual_dispatch.normalization import clean_required_iso_date
 from backend.services.manual_dispatch.driver_availability import list_visible_drivers
-from backend.services.manual_dispatch.opshop_pickup_service import OpShopPickupService
+from backend.services.manual_dispatch.opshop_pickup_service import (
+    OpShopPickupService, advance_planning_limits, parse_regular_planning_range,
+)
 
 
 def _is_iso_date(value):
@@ -29,19 +31,52 @@ class OpShopWorkspaceBoardService:
         regular_window = self.pickup_service.ensure_regular_opshop_pickup_tasks_for_week(
             dispatch_date
         )
+        return self._get_standard_board(dispatch_date, regular_window.window_start, regular_window.window_end)
+
+    def get_read_only_board(self, dispatch_date, *, planning_window=None):
+        dispatch_date = clean_required_iso_date(dispatch_date, "dispatch_date")
+        if planning_window is not None:
+            pickups = self.repository.list_scheduled_opshop_pickup_board_items_for_window(*planning_window)
+            return self._build_board(dispatch_date, [pickups])
+        start, end = self.pickup_service.regular_pickup_week_window(dispatch_date)
+        return self._get_standard_board(dispatch_date, start.isoformat(), end.isoformat())
+
+    def _get_standard_board(self, dispatch_date, start_date, end_date):
         oncall_start_date = (
             date.fromisoformat(dispatch_date) - timedelta(days=14)
         ).isoformat()
 
         pickup_lists = [
             self.repository.list_scheduled_opshop_pickup_board_items_for_window(
-                regular_window.window_start,
-                regular_window.window_end,
+                start_date,
+                end_date,
             ),
             self.repository.list_oncall_opshop_pickup_board_items(oncall_start_date),
             self.repository.list_countryside_opshop_pickup_board_items(dispatch_date),
             self.repository.list_assigned_opshop_pickup_board_items(dispatch_date),
         ]
+        return self._build_board(dispatch_date, pickup_lists)
+
+    def get_advance_planning(self, dispatch_date, start_date=None, end_date=None):
+        dispatch_date = clean_required_iso_date(dispatch_date, "dispatch_date")
+        today, latest = advance_planning_limits()
+        response = {"business_date": today.isoformat(), "latest_date": latest.isoformat()}
+        if start_date is None and end_date is None:
+            return response
+        window = self.validate_advance_planning_window(start_date, end_date, latest=latest)
+        response["board"] = self.get_read_only_board(dispatch_date, planning_window=window)
+        return response
+
+    @staticmethod
+    def validate_advance_planning_window(start_date, end_date, *, latest=None):
+        start, end = parse_regular_planning_range(start_date, end_date)
+        if latest is None:
+            _, latest = advance_planning_limits()
+        if end > latest:
+            raise ValueError(f"To Date cannot exceed {latest.isoformat()}.")
+        return start.isoformat(), end.isoformat()
+
+    def _build_board(self, dispatch_date, pickup_lists):
         candidate_pickups_by_id = {}
         for pickups in pickup_lists:
             for pickup in pickups:
@@ -189,10 +224,11 @@ class OpShopWorkspaceBoardService:
         ]
         if not regular_pickups:
             return {}
+        before_date = max(pickup.pickup_date for pickup in regular_pickups)
         history_by_opshop_id = (
             self.repository.list_saved_opshop_pickup_dates_by_opshop_ids(
                 {pickup.opshop_id for pickup in regular_pickups},
-                max(pickup.pickup_date for pickup in regular_pickups),
+                before_date,
             )
         )
 
