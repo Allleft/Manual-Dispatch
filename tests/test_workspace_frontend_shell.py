@@ -8814,6 +8814,7 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             const oldDelivery = deferred();
             const newDelivery = deferred();
             const oldOpShop = deferred();
+            const olderOpShopSuccess = deferred();
             const newOpShop = deferred();
             const state = {
               isLoggedIn: true,
@@ -8837,7 +8838,8 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
               listDeliveryRunSheetsByDeliveryDate: (date) =>
                 date === "2026-06-22" ? oldDelivery.promise : newDelivery.promise,
               listOpShopPickupCollectionsByPickupDate: (date) =>
-                date === "2026-06-22" ? oldOpShop.promise : newOpShop.promise,
+                date === "2026-06-22" ? oldOpShop.promise
+                  : date === "2026-06-21" ? olderOpShopSuccess.promise : newOpShop.promise,
             };
             const actions = createWorkspaceActions({
               state,
@@ -8865,11 +8867,20 @@ class WorkspaceFrontendShellTest(unittest.TestCase):
             state.workspaceRoute = "opshop/history";
             state.activeWorkspace = "opshop";
             const oldOpShopRequest = actions.loadWorkspaceRoute("opshop/history");
+            const olderOpShopSuccessRequest = actions.updateOpShopSavedHistoryDate("2026-06-21");
             const newOpShopRequest = actions.updateOpShopSavedHistoryDate("2026-06-23");
             newOpShop.resolve([
               { collection_id: "OPC-NEW", status: "SAVED", pickup_date: "2026-06-23" },
             ]);
             await newOpShopRequest;
+            olderOpShopSuccess.resolve([
+              { collection_id: "OPC-OLD", status: "SAVED", pickup_date: "2026-06-21" },
+            ]);
+            await olderOpShopSuccessRequest;
+            if (state.opshopSavedHistoryDate !== "2026-06-23"
+                || state.opshopSavedHistoryCollections[0].collection_id !== "OPC-NEW") {
+              throw new Error("stale OP SHOP history success replaced the selected date or record");
+            }
             oldOpShop.reject(new Error("stale OP SHOP failure"));
             await oldOpShopRequest;
             if (state.opshopSavedHistoryDate !== "2026-06-23"

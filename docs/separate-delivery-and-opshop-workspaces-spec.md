@@ -83,6 +83,16 @@ Legacy `dispatch_date` query/request fields remain accepted where required for c
 - Persisted source assignments immediately appear in Current Assignee, Assigned To, and Trip Summary without a pending draft or Apply click.
 - Later user changes remain drafts until Apply. Once persisted, a manual reassignment or explicit `Unassigned` wins and is not overwritten by board loads, refresh, navigation, or rendering.
 
+#### Advance Pickup Planning
+
+- Standard View uses Monday–Friday for Monday–Thursday, the current Friday through the next Friday for Friday, and the next Monday–Friday on weekends.
+- The authenticated `GET /api/manual-dispatch/opshop/advance-planning` takes `dispatch_date` and returns `business_date` and `latest_date` in Melbourne. With both `start_date` and `end_date` it also returns a read-only Regular `board` for that inclusive range. The board read can reopen a previously selected range if it is now in the past.
+- The authenticated `POST` to the same path takes `start_date` and `end_date` as ISO dates. Bounds are inclusive and run from the Melbourne business date through 30 calendar days later. The response reports schedules checked, due occurrences, new tasks, existing tasks preserved, defaults assigned, skip reasons and warnings. Repeating the request succeeds without creating a second copy. The existing Regular recurrence rules apply in both views.
+- Generation uses the existing write transaction, schedule/date lookup and canonical task identity. A moved or cancelled occurrence retains its ID, so generation at the original date cannot create a replacement. Apply Assignment Changes still submits only the task IDs selected in the current view. No schema migration is required.
+- The existing assignment apply and unassign endpoints accept an optional `planning_range` with `start_date` and `end_date` alongside `dispatch_date`. They validate the whole batch against existing editable Regular tasks in that window and return a read-only board for it. Assignment responses without a range also read stored data. An intentional Standard View load still runs the normal weekly generation.
+- The current browser tab remembers the last viewed range in its session. Reopening it preserves Dispatch Date. Select the planned Pickup Date in Trip Summary and Saved History. Collection reservation is scoped to driver and Pickup Date across Dispatch Dates. Saving a collection before its Pickup Date preserves the snapshot without qualifying it as Last Pickup Date. An explicitly completed task still qualifies.
+- Logbook action `OPSHOP_ADVANCE_PICKUPS_GENERATED` records the operator, real operation time, range and generation result.
+
 ### Oncall
 
 - Templates never create actual tasks automatically.

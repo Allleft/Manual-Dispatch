@@ -62,6 +62,8 @@ class ManualDispatchApiContractTest(unittest.TestCase):
             ("PATCH", "/api/manual-dispatch/orders/{order_id}"),
             ("POST", "/api/manual-dispatch/orders/{order_id}/cancel"),
             ("GET", "/api/manual-dispatch/opshop-pickups/export-excel"),
+            ("GET", "/api/manual-dispatch/opshop/advance-planning"),
+            ("POST", "/api/manual-dispatch/opshop/advance-planning"),
             ("POST", "/api/manual-dispatch/drivers"),
             ("PATCH", "/api/manual-dispatch/drivers/{driver_id}"),
             ("DELETE", "/api/manual-dispatch/drivers/{driver_id}"),
@@ -106,7 +108,7 @@ class ManualDispatchApiContractTest(unittest.TestCase):
             "/api/manual-dispatch/delivery/day-vehicle-assignments",
             "/api/manual-dispatch/delivery/day-vehicle-assignments/clear",
         }
-        self.assertEqual(105, len(routes))
+        self.assertEqual(107, len(routes))
         self.assertEqual(
             {
                 ("POST", "/api/manual-dispatch/auth/login"),
@@ -116,7 +118,7 @@ class ManualDispatchApiContractTest(unittest.TestCase):
             public_routes,
         )
         protected_routes = [route for route in routes if route.dependant.dependencies]
-        self.assertEqual(102, len(protected_routes))
+        self.assertEqual(104, len(protected_routes))
         protected_paths = {route.path for route in protected_routes}
         self.assertIn(
             "/api/manual-dispatch/delivery/orders/{order_id}/cancellation-eligibility",

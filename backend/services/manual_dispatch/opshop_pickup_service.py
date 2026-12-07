@@ -15,9 +15,11 @@ from backend.schemas import (
     OpShopPickupTask,
     UpdateOpShopPickupTaskRequest,
 )
+from backend.services.manual_dispatch.delivery_import_date import current_melbourne_business_date
 from backend.services.manual_dispatch.final_summary_lock import (
     is_driver_delivery_date_finalized,
 )
+from backend.services.manual_dispatch.normalization import clean_required_iso_date
 from backend.services.manual_dispatch.opshop_pickup_collection_lock import (
     ensure_opshop_pickup_collection_key_mutable,
     ensure_opshop_pickup_not_reserved,
@@ -31,6 +33,22 @@ from backend.services.manual_dispatch.validation import ManualDispatchValidator
 
 OPSHOP_FORTNIGHT_ANCHOR_DATE = date(2026, 5, 18)
 MAX_GENERATION_DAYS = 31
+
+
+def advance_planning_limits():
+    today = current_melbourne_business_date()
+    return today, today + timedelta(days=MAX_GENERATION_DAYS - 1)
+
+
+def parse_regular_planning_range(start_date, end_date):
+    start = date.fromisoformat(clean_required_iso_date(start_date, "start_date"))
+    end = date.fromisoformat(clean_required_iso_date(end_date, "end_date"))
+    if end < start:
+        raise ValueError("To Date cannot precede From Date.")
+    if (end - start).days >= MAX_GENERATION_DAYS:
+        raise ValueError("Planning ranges may include at most 31 dates.")
+    return start, end
+
 
 WEEKDAY_BY_NAME = {
     "MONDAY": 0,
@@ -100,8 +118,21 @@ class OpShopPickupService:
         next_week_monday = current_week_monday + timedelta(days=7)
         return next_week_monday, next_week_monday + timedelta(days=4)
 
+    @immediate_transactional
     def ensure_regular_opshop_pickup_tasks_for_week(self, dispatch_date):
-        window_start, window_end = self.regular_pickup_week_window(dispatch_date)
+        return self._ensure_regular_opshop_pickup_tasks(*self.regular_pickup_week_window(dispatch_date))
+
+    @immediate_transactional
+    def generate_advance_regular_pickups(self, request):
+        start, end = parse_regular_planning_range(request.start_date, request.end_date)
+        today, latest = advance_planning_limits()
+        if start < today:
+            raise ValueError("From Date cannot precede the current Melbourne business date.")
+        if end > latest:
+            raise ValueError("To Date cannot exceed the Melbourne business date plus 30 calendar days.")
+        return self._ensure_regular_opshop_pickup_tasks(start, end, include_protected=True)
+
+    def _ensure_regular_opshop_pickup_tasks(self, window_start, window_end, *, include_protected=False):
         schedules = self.repository.list_opshop_pickup_schedules()
         skip_reasons = {}
         warnings = {}
@@ -128,13 +159,19 @@ class OpShopPickupService:
                 continue
             regular_schedules.append(schedule)
 
+        existing_occurrences = [] if include_protected else None
         created_tasks, tasks_existing = self._generate_regular_schedule_tasks(
             regular_schedules,
             window_start,
             window_end,
             skip_reasons,
             warnings,
+            existing_occurrences=existing_occurrences,
         )
+        if existing_occurrences:
+            protected = self._count_protected_regular_occurrences(existing_occurrences)
+            if protected:
+                warnings["PROTECTED_EXISTING_OCCURRENCES"] = protected
 
         return EnsureOpShopPickupTasksResult(
             window_start=window_start.isoformat(),
@@ -156,6 +193,8 @@ class OpShopPickupService:
         window_end,
         skip_reasons,
         warnings,
+        *,
+        existing_occurrences=None,
     ):
         created_tasks = []
         tasks_existing = 0
@@ -221,16 +260,17 @@ class OpShopPickupService:
                         continue
                     pickup_date = target_date.isoformat()
                     existing_tasks = [
-                        self.repository.find_opshop_pickup_task_by_schedule_and_date(
-                            candidate.schedule_id,
-                            pickup_date,
-                        )
+                        self._existing_regular_occurrence(candidate, pickup_date)
                         for candidate in slot_schedules
                     ]
                     existing_tasks = [task for task in existing_tasks if task]
                     if existing_tasks:
                         tasks_existing += 1
                         _increment(skip_reasons, "EXISTING_TASK")
+                        if existing_occurrences is not None:
+                            existing_occurrences.append((pickup_date, existing_tasks))
+                        if any(task.pickup_date != pickup_date for task in existing_tasks):
+                            _increment(warnings, "RESCHEDULED_OCCURRENCE_PRESERVED")
                         if len(existing_tasks) > 1:
                             _increment(warnings, "DUPLICATE_EXISTING_TASK_SLOT")
                         continue
@@ -240,6 +280,26 @@ class OpShopPickupService:
                         self._apply_template_default_assignment(created, schedule)
                     )
         return created_tasks, tasks_existing
+
+    def _count_protected_regular_occurrences(self, occurrences):
+        task_ids = {task.pickup_task_id for _, tasks in occurrences for task in tasks}
+        collections = self.repository.list_opshop_pickup_collection_reservations_for_task_ids(task_ids)
+        reserved = {row.pickup_task_id_snapshot for collection in collections for row in collection.pickups}
+        return sum(
+            any(
+                task.status in {"CANCELLED", "COMPLETED"}
+                or task.pickup_date != scheduled_date
+                or task.pickup_task_id in reserved
+                for task in tasks
+            )
+            for scheduled_date, tasks in occurrences
+        )
+
+    def _existing_regular_occurrence(self, schedule, pickup_date):
+        # Rescheduling changes pickup_date while retaining the original task ID.
+        return self.repository.get_opshop_pickup_task(
+            _generated_task_id(schedule.schedule_id, pickup_date)
+        ) or self.repository.find_opshop_pickup_task_by_schedule_and_date(schedule.schedule_id, pickup_date)
 
     def list_opshop_pickup_schedule_candidates(self, run_type="scheduled"):
         normalized = (run_type or "scheduled").strip().lower()

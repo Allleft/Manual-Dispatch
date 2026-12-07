@@ -1,4 +1,6 @@
 import { getNextBusinessDayLocalDateString } from "../../utils/date-utils.js";
+import { rememberOpShopAdvanceRange, savedOpShopAdvanceRange, validOpShopAdvanceRange }
+  from "../../utils/opshop-advance-planning-utils.js";
 
 
 export function createOpShopTaskPoolActions(context) {
@@ -14,6 +16,81 @@ export function createOpShopTaskPoolActions(context) {
   const runOpShopAction = (...args) => context.actions.runOpShopAction(...args);
   const dispatchMetadataForContext = (...args) => context.actions.dispatchMetadataForContext(...args);
   const isOpShopMutationCurrent = (...args) => context.actions.isOpShopMutationCurrent(...args);
+
+  async function openOpShopAdvancePlanning() {
+    if (state.opshopAdvancePlanning) return;
+    const draft = { loading: true };
+    state.opshopAdvancePlanning = draft;
+    await runOpShopAction("opshop-advance-limits", async (mutation) => {
+      const limits = await api.getOpShopAdvancePlanning(mutation.dispatchDate);
+      if (isOpShopMutationCurrent(mutation) && state.opshopAdvancePlanning === draft) {
+        const previous = state.opshopAdvanceRange || savedOpShopAdvanceRange();
+        const range = validOpShopAdvanceRange(previous, limits) ? previous : {
+          start_date: limits.business_date, end_date: limits.business_date,
+        };
+        state.opshopAdvancePlanning = { limits, ...range };
+      }
+    }, (error) => {
+      if (state.opshopAdvancePlanning === draft) {
+        state.opshopAdvancePlanning = { error: error.message };
+      }
+    });
+  }
+
+  function closeOpShopAdvancePlanning() {
+    if (state.opshopBusyActionKeys?.["opshop-advance-generate"]) return;
+    state.opshopAdvancePlanning = null;
+    renderWorkspace();
+  }
+
+  function updateOpShopAdvanceDate(field, value) {
+    const draft = state.opshopAdvancePlanning;
+    if (draft?.limits && !state.opshopBusyActionKeys?.["opshop-advance-generate"]) {
+      state.opshopAdvancePlanning = { ...draft, [field]: value, error: "" };
+    }
+  }
+
+  async function showOpShopAdvanceRange(range, result = null) {
+    state.opshopAdvancePlanning = null;
+    state.opshopAdvanceRange = range;
+    state.opshopAdvanceResult = result;
+    if (range) rememberOpShopAdvanceRange(range);
+    await loadOpShopRoute(context.state.workspaceRoute);
+  }
+
+  function reopenOpShopAdvanceRange() {
+    const range = savedOpShopAdvanceRange();
+    if (range) return showOpShopAdvanceRange(range);
+  }
+
+  function showStandardOpShopView() {
+    return showOpShopAdvanceRange(null);
+  }
+
+  async function submitOpShopAdvancePlanning(generate) {
+    const draft = state.opshopAdvancePlanning;
+    if (!draft?.limits || state.opshopBusyActionKeys?.["opshop-advance-generate"]) return;
+    const range = { start_date: draft.start_date, end_date: draft.end_date };
+    if (!validOpShopAdvanceRange(range, draft.limits)) {
+      state.opshopAdvancePlanning = { ...draft, error: "Enter a valid planning range within the Melbourne date limits." };
+      renderWorkspace();
+      return;
+    }
+    if (!generate) {
+      await showOpShopAdvanceRange(range);
+      return;
+    }
+    await runOpShopAction("opshop-advance-generate", async (mutation) => {
+      const result = await api.generateOpShopAdvancePickups(range);
+      if (isOpShopMutationCurrent(mutation) && state.opshopAdvancePlanning === draft) {
+        await showOpShopAdvanceRange(range, result);
+      }
+    }, (error) => {
+      if (state.opshopAdvancePlanning === draft) {
+        state.opshopAdvancePlanning = { ...draft, error: error.message };
+      }
+    });
+  }
 
   function updateOpShopAssignmentDraft(pickupTaskId, driverId) {
     const pickup = (state.opshopBoard?.opshop_pickups || []).find(
@@ -163,6 +240,12 @@ export function createOpShopTaskPoolActions(context) {
   }
 
   return {
+    openOpShopAdvancePlanning,
+    closeOpShopAdvancePlanning,
+    updateOpShopAdvanceDate,
+    reopenOpShopAdvanceRange,
+    showStandardOpShopView,
+    submitOpShopAdvancePlanning,
     updateOpShopAssignmentDraft,
     applyOpShopAssignmentChanges,
     unassignOpShopPickup,

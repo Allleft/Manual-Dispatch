@@ -8,6 +8,7 @@ import {
 } from "./opshop-oncall-renderer.js";
 
 import { createRegularPickupDateGroups } from "./opshop-regular-renderer.js";
+import { appendAdvancePlanningControls, createAdvancePlanningSummary } from "./opshop-advance-planning-renderer.js";
 
 import {
   changedOpShopAssignments,
@@ -98,7 +99,14 @@ export function createPickupList(board, route, state, actions, onOpenRouteGroupD
         { primary: true },
       ),
     );
+    if (route === "regular" && actions.openOpShopAdvancePlanning) {
+      appendAdvancePlanningControls(taskActions, state, actions);
+    }
     wrapper.append(taskActions);
+  }
+
+  if (route === "regular" && state.opshopAdvanceRange) {
+    wrapper.append(createAdvancePlanningSummary(state.opshopAdvanceRange, state.opshopAdvanceResult));
   }
 
   if (route === "countryside") {

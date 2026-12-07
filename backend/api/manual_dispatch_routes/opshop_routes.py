@@ -15,6 +15,7 @@ from backend.schemas import (
     CreateOpShopTemplateRequest,
     EnsureOpShopPickupTasksRequest,
     MoveCountrysideRouteMembershipRequest,
+    OpShopAdvancePlanningRequest,
     OpShopCountrysideReorderRequest,
     OpShopWorkspaceAssignmentBatchRequest,
     OpShopWorkspaceUnassignPickupRequest,
@@ -30,6 +31,12 @@ from .common import (
     to_http_exception,
     with_logbook_actor,
 )
+
+
+def _assignment_planning_range(payload):
+    if "planning_range" in payload:
+        return OpShopAdvancePlanningRequest.model_validate(payload["planning_range"])
+    return None
 
 
 def create_opshop_router(
@@ -56,6 +63,25 @@ def create_opshop_router(
         except ValueError as error:
             raise to_http_exception(error) from error
 
+    @router.get("/opshop/advance-planning")
+    def get_opshop_advance_planning(dispatch_date: str, start_date: str = None, end_date: str = None):
+        service = get_service()
+        try:
+            result = service.opshop_application_service.get_opshop_advance_planning(dispatch_date, start_date, end_date)
+            if "board" in result:
+                result["board"] = to_dict(result["board"])
+            return result
+        except ValueError as error:
+            raise to_http_exception(error) from error
+
+    @router.post("/opshop/advance-planning")
+    def generate_opshop_advance_pickups(request: OpShopAdvancePlanningRequest, http_request: Request = None):
+        service = get_service()
+        try:
+            return with_logbook_actor(service, http_request, lambda: service.opshop_application_service.generate_opshop_advance_pickups(request))
+        except ValueError as error:
+            raise to_http_exception(error) from error
+
     @router.post("/opshop/pickups/assignments/apply")
     def apply_opshop_workspace_assignments(
         http_request: Request = None,
@@ -67,6 +93,7 @@ def create_opshop_router(
             request = OpShopWorkspaceAssignmentBatchRequest(
                 dispatch_date=payload.get("dispatch_date"),
                 assignments=payload.get("assignments") or [],
+                planning_range=_assignment_planning_range(payload),
             )
             return with_logbook_actor(
                 service,
@@ -87,6 +114,7 @@ def create_opshop_router(
             request = OpShopWorkspaceUnassignPickupRequest(
                 dispatch_date=payload.get("dispatch_date"),
                 pickup_task_id=payload.get("pickup_task_id"),
+                planning_range=_assignment_planning_range(payload),
             )
             return with_logbook_actor(
                 service,

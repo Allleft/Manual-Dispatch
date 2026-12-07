@@ -78,7 +78,7 @@ export function createWorkspaceBusyActions(context) {
     try {
       await callback(context);
     } catch (error) {
-      if (await handleWorkspaceMigrationGuard(error)) {
+      if (!isOpShopMutationCurrent(context) || await handleWorkspaceMigrationGuard(error)) {
         return;
       }
       if (isOpShopMutationCurrent(context)) {
